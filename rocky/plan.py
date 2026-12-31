@@ -13,6 +13,7 @@ import unicodedata
 from . import catalog
 
 LENGTH_TOLERANCE = 0.01   # mm。寸法、径、位置
+MAX_GROUPS = 20           # 直すとき、行き先を書かせる穴・軸・丸みの種類の数
 # 割合。期待値は式で正確に出るので締める。0.1 % では、板の角の丸みを忘れても気づけない。
 VOLUME_TOLERANCE = 1e-5
 ROUND = 0.6               # 一周のうちこれ以上あれば穴・軸と数える（キー溝で欠けた穴は入り、長穴の端は入らない）
@@ -81,20 +82,28 @@ def request_numbers(text):
     return {float(n): [float(n) * k for k in scales] for n in re.findall(r"\d+(?:\.\d+)?", text)}
 
 
-def _same(value, meanings):
-    return any(math.isclose(abs(value), m, rel_tol=1e-9) for m in meanings)
+def _same(value, meanings, old=None):
+    """old は直す前の値。「5 mm 厚く」「2 倍に」のように、差や倍率で頼まれた値も同じとみなす。"""
+    wanted = list(meanings)
+    if old is not None:
+        wanted += [v for m in meanings for v in (old + m, old - m, old * m, old / m if m else old)]
+    return any(math.isclose(abs(value), abs(m), rel_tol=1e-9) for m in wanted)
 
 
 # ---- 計画 --------------------------------------------------------------------
-def read(data, request):
-    """AI が出した計画を検査し、使う形に揃える。だめなら PlanError。"""
+def read(data, request, before=None):
+    """AI が出した計画を検査し、使う形に揃える。だめなら PlanError。
+
+    before は、今ある部品を直すときの元の部品 {"params", "material", "parts"（計測値）}。
+    """
+    old = before["params"] if before else {}
     _need(isinstance(data, dict), "計画は JSON のオブジェクトにしてください")
-    unknown = set(data) - {"title", "origin", "material", "params", "parts", "checks", "unused"}
+    unknown = set(data) - {"title", "origin", "material", "params", "parts", "checks", "unused"} - ({"changes"} if before else set())
     _need(not unknown, "計画に無い項目です: " + ", ".join(sorted(map(str, unknown))))
     title, origin = data.get("title"), data.get("origin")
     _need(isinstance(title, str) and 0 < len(title) <= 80, "title に部品の名前を書いてください")
     _need(isinstance(origin, str) and 0 < len(origin) <= 300, "origin に、原点と向きの決め方を書いてください")
-    material = data.get("material", "steel")
+    material = data.get("material", before["material"] if before else "steel")
     _need(isinstance(material, str) and material in catalog.MATERIALS, "material は次のどれかです: " + ", ".join(catalog.MATERIALS))
 
     written = request_numbers(request)
@@ -102,21 +111,24 @@ def read(data, request):
     raw = data.get("params")
     _need(isinstance(raw, dict) and 1 <= len(raw) <= 100, "params に寸法を書いてください")
     for name, p in raw.items():
-        _need(_NAME.match(name) and name != "pi" and name not in _CALLS, f"寸法の名前は英字で始まる英数字にしてください: {name}"[:200])
+        _need((_NAME.match(name) or name in old) and name != "pi" and name not in _CALLS, f"寸法の名前は英字で始まる英数字にしてください: {name}"[:200])
         _need(isinstance(p, dict) and set(p) == {"value", "source"} and _number(p["value"])
-              and p["source"] in ("user", "assumed"), f'{name} は {{"value": 数, "source": "user" か "assumed"}} にしてください')
+              and p["source"] in ("user", "assumed", *(["kept"] if before else [])),
+              f'{name} は {{"value": 数, "source": "user" か "assumed"' + (' か "kept"' if before else "") + "}} にしてください")
         params[name] = p["value"]
         # 依頼に無い数を「利用者の指定」と名乗らせない。
-        sources[name] = "user" if p["source"] == "user" and any(_same(p["value"], m) for m in written.values()) else "assumed"
+        asked = p["source"] == "user" and any(_same(p["value"], m, old.get(name)) for m in written.values())
+        sources[name] = "kept" if name in old and old[name] == p["value"] else "user" if asked else "assumed"
 
     parts = data.get("parts")
     _need(isinstance(parts, list) and 1 <= len(parts) <= 16, "parts に、作る部品の名前を並べてください")
-    _need(all(isinstance(n, str) and _NAME.match(n) for n in parts) and len(set(parts)) == len(parts),
+    had = [p["name"] for p in before["parts"]] if before else []
+    _need(all(isinstance(n, str) and (_NAME.match(n) or n in had) for n in parts) and len(set(parts)) == len(parts),
           "parts は、重ならない英数字の名前の並びにしてください")
 
     checks = data.get("checks")
     _need(isinstance(checks, list) and len(checks) <= 200, "checks に期待値を並べてください")
-    ready = [_check(c, i, parts, params) for i, c in enumerate(checks, 1)]
+    ready = [_check(c, i, parts, params, old) for i, c in enumerate(checks, 1)]
     for part in parts:
         for axis in _AXES:
             _need(any(c["part"] == part and c["kind"] == "size" and c["axis"] == axis for c in ready),
@@ -124,17 +136,34 @@ def read(data, request):
 
     unused = data.get("unused", {})
     _need(isinstance(unused, dict) and all(isinstance(v, str) and v for v in unused.values()), 'unused は {"数": "使わない理由"} にしてください')
-    used = [*params.values(), *(c["count"] for c in ready if "count" in c)]
-    missing = [n for n, m in written.items() if not any(_same(v, m) for v in used) and f"{n:g}" not in unused]
+    used = [(v, old.get(n) if old.get(n) != v else None) for n, v in params.items()] + [(c["count"], None) for c in ready if "count" in c]
+    missing = [n for n, m in written.items() if not any(_same(v, m, o) for v, o in used) and f"{n:g}" not in unused]
     _need(not missing, "依頼にある数が、params にも count にもありません: " + "、".join(f"{n:g}" for n in missing)
           + "。寸法なら params へ、寸法でなければ unused に理由を書いてください")
+    if before:
+        _need_explained(data.get("changes", {}), before, params, material, parts, ready)
     mentioned = " ".join(c["words"] for c in ready)
     return {"title": title, "origin": origin, "material": material, "params": params, "sources": sources, "parts": parts,
             "checks": ready, "unused": {str(k)[:40]: v[:200] for k, v in unused.items()},
-            "unchecked": [n for n in params if not re.search(rf"\b{n}\b", mentioned)]}
+            "changed": {n: [v, params.get(n)] for n, v in old.items() if params.get(n) != v},
+            "unchecked": [n for n in params if not re.search(rf"\b{re.escape(n)}\b", mentioned)]}
 
 
-def _check(c, number, parts, params):
+def _need_explained(changes, before, params, material, parts, checks):
+    """直すときの計画に、変える物の理由と、今ある穴・軸・丸みの行き先が書いてあるか。"""
+    _need(isinstance(changes, dict) and all(isinstance(v, str) and v for v in changes.values()), 'changes は {"名前": "変える理由"} にしてください')
+    moved = [f"{n}（今は {v:g}）" for n, v in before["params"].items() if params.get(n) != v and n not in changes]
+    moved += [f"部品 {p['name']}" for p in before["parts"] if p["name"] not in parts and p["name"] not in changes]
+    if material != before["material"] and "material" not in changes:
+        moved.append(f"material（今は {before['material']}）")
+    _need(not moved, "今と違うのに changes に理由がありません: " + "、".join(moved) + "。頼まれていないなら、今の値のまま残してください")
+    lost = [f"{p['name']} の {_group_text(g)}" for p in before["parts"] if p["name"] in parts for g in _groups(p)[:MAX_GROUPS]
+            if not any(_covers(c, p["name"], g, c["d"]) or _covers(c, p["name"], g, c["d_before"]) for c in checks if "d" in c)]
+    _need(not lost, "今の形にある次の物が checks にありません: " + "、".join(lost[:8])
+          + "。残すなら今の数で、無くすか径を変えるなら count を 0 にして書いてください")
+
+
+def _check(c, number, parts, params, old):
     where = f"checks の {number} 番目"
     _need(isinstance(c, dict) and isinstance(c.get("kind"), str) and c["kind"] in _KINDS, f"{where}: kind は " + ", ".join(sorted(_KINDS)))
     kind = c["kind"]
@@ -150,7 +179,12 @@ def _check(c, number, parts, params):
         done["value"] = calculate(c.get("value"), params)
         _need(done["value"] > 0, f"{where}: value が 0 以下です")
         return done
-    done["d"] = 2 * calculate(c.get("r"), params) if kind == "round" else calculate(c.get("d"), params)
+    twice, formula = (2, c.get("r")) if kind == "round" else (1, c.get("d"))
+    done["d"] = twice * calculate(formula, params)
+    try:  # 直す前の寸法で計算した径。どの穴の事かを、元の形と突き合わせるため
+        done["d_before"] = twice * calculate(formula, {**params, **old})
+    except PlanError:
+        done["d_before"] = done["d"]
     count = calculate(c.get("count"), params)
     _need(done["d"] > 0 and count == int(count) and 0 <= count <= 200, f"{where}: {'r' if kind == 'round' else 'd'} は正の数、count は 0〜200 の整数です")
     done["count"] = int(count)
@@ -238,4 +272,85 @@ def judge(plan, built):
         else:
             for row in _round_check(c, part):
                 add(c["part"], *row)
+    return rows
+
+
+# ---- 直す前と後を比べる --------------------------------------------------------------
+def _groups(part):
+    """径・種類・向きが同じ円筒をまとめる。"""
+    groups = []
+    for c in part["cylinders"]:
+        kind = "round" if c["turn"] < ROUND else "hole" if c["hole"] else "shaft"
+        axis = next((a for a, i in _AXES.items() if abs(c["axis"][i]) > 1 - 1e-6), None)
+        for g in groups:
+            if g["kind"] == kind and g["axis"] == axis and _near(g["d"], c["d"]):
+                g["all"].append(c)
+                break
+        else:
+            groups.append({"kind": kind, "axis": axis, "d": c["d"], "all": [c]})
+    return groups
+
+
+def _group_name(g):
+    size = f"R{g['d'] / 2:.6g} の丸み" if g["kind"] == "round" else f"φ{g['d']:.6g} の{'穴' if g['kind'] == 'hole' else '軸'}"
+    return f"{size}（{g['axis'] + ' 方向' if g['axis'] else '斜め'}）"
+
+
+def _group_text(g):
+    return f"{_group_name(g)} {len(g['all'])} 個"
+
+
+def _covers(check, part, group, d):
+    return (check["part"] == part and check["kind"] == group["kind"] and _near(d, group["d"])
+            and check["axis"] in (None, group["axis"]))
+
+
+def _like(group, groups):
+    return next((g for g in groups if g["kind"] == group["kind"] and g["axis"] == group["axis"] and _near(g["d"], group["d"])), None)
+
+
+def differences(before, built):
+    """[{part, name, before, after}]。測った値のうち、変わった物すべて。"""
+    rows, old, new = [], {p["name"]: p for p in before["parts"]}, {p["name"]: p for p in built["parts"]}
+
+    def add(part, name, a, b):
+        rows.append({"part": part, "name": name, "before": a, "after": b})
+    for name in dict.fromkeys((*old, *new)):
+        if name not in old or name not in new:
+            add(name, "部品", "ある" if name in old else "無い", "ある" if name in new else "無い")
+            continue
+        a, b = old[name], new[name]
+        for axis, i in _AXES.items():
+            if not _near(a["size"][i], b["size"][i]):
+                add(name, f"{axis} 方向の外形", f"{a['size'][i]:.6g} mm", f"{b['size'][i]:.6g} mm")
+        if not math.isclose(a["volume"], b["volume"], rel_tol=1e-7):
+            add(name, "体積", f"{a['volume']:.8g} mm³", f"{b['volume']:.8g} mm³")
+        if math.dist(a["center"], b["center"]) > LENGTH_TOLERANCE:
+            add(name, "重心", _point(a["center"]), _point(b["center"]))
+        was, now = _groups(a), _groups(b)
+        for g in was + [g for g in now if _like(g, was) is None]:
+            x, y = _like(g, was), _like(g, now)
+            x, y = x["all"] if x else [], y["all"] if y else []
+            if len(x) != len(y):
+                add(name, f"{_group_name(g)}の数", f"{len(x)} 個", f"{len(y)} 個")
+                continue
+            if _pair([c["at"] for c in x], y):
+                add(name, f"{_group_name(g)}の位置", "、".join(_point(c["at"]) for c in x[:8]), "、".join(_point(c["at"]) for c in y[:8]))
+            if not all(map(_near, sorted(c["length"] for c in x), sorted(c["length"] for c in y))):
+                add(name, f"{_group_name(g)}の長さ", "、".join(f"{c['length']:.6g}" for c in x[:8]), "、".join(f"{c['length']:.6g}" for c in y[:8]))
+    return rows
+
+
+def judge_edit(plan, before, built):
+    """直すときだけの照合。計画に書いていない穴などが増えていないか、そもそも何か変わったか。"""
+    rows, old = [], {p["name"]: _groups(p) for p in before["parts"]}
+    for part in built["parts"]:
+        extra = []
+        for g in _groups(part):
+            was = _like(g, old.get(part["name"], []))
+            if not any(_covers(c, part["name"], g, c["d"]) for c in plan["checks"] if "d" in c) and (not was or len(was["all"]) != len(g["all"])):
+                extra.append(_group_text(g))
+        rows.append({"part": part["name"], "name": "計画に無い穴・軸・丸みが増えていない", "ok": not extra, "want": "なし", "got": "、".join(extra[:8]) or "なし"})
+    changed = plan["material"] != before["material"] or bool(differences(before, built))
+    rows.append({"part": "", "name": "形か材質が変わった", "ok": changed, "want": "変わる", "got": "変わった" if changed else "元のまま"})
     return rows

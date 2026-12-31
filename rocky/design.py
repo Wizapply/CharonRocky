@@ -1,7 +1,8 @@
-"""依頼から部品を作る往復。計画 → コード → 隔離して構築・計測 → 照合 → 直す。
+"""依頼から部品を作る、または今ある部品を直す往復。計画 → コード → 隔離して構築・計測 → 照合 → 直す。
 
 どの AI を使うかは知らない。llm(messages, timeout) が {"text": 返事, "tokens": 使った数（分かれば）} を返し、だめなら LLMError を投げればよい。
 ここから外へ送る物は、指示文、依頼、計画、AI 自身のコード、計測値とエラーだけ。
+直すときは、元の部品のコード・寸法・材質も送る。
 """
 
 import json
@@ -34,6 +35,17 @@ class Budget:
     build_seconds: float = 60
 
 
+EDIT_BUDGET = Budget(calls=6, builds=6, seconds=180)  # 小さな修正
+
+
+@dataclass(frozen=True)
+class Base:
+    """直す元の部品。params はコードの PARAMS と違う値で使っているときだけ。"""
+    code: str
+    params: dict = field(default_factory=dict)
+    material: str = "steel"
+
+
 @dataclass
 class Design:
     """status: done 合格 / unfinished 合格しなかった（一番良い形を残す）/ question 聞きたいことがある /
@@ -41,9 +53,10 @@ class Design:
     status: str = "unfinished"
     message: str = ""
     plan: dict | None = None
-    code: str | None = None
+    code: str | None = None         # 寸法は plan["params"] を渡して動かす（コードの PARAMS は元の値のことがある）
     built: dict | None = None       # code_build の結果。best の形
     checks: list = field(default_factory=list)
+    changes: list = field(default_factory=list)  # 直したとき、測った値のうち変わった物 [{part, name, before, after}]
     steps: list = field(default_factory=list)
     calls: int = 0
     builds: int = 0
@@ -54,6 +67,11 @@ class Design:
     def assumed(self):
         """利用者が指定していない寸法。"""
         return [n for n, s in self.plan["sources"].items() if s == "assumed"] if self.plan else []
+
+    @property
+    def unasked(self):
+        """直したとき、依頼に無い値へ変えた寸法 {名前: [前, 後]}。後が None なら無くした寸法。"""
+        return {n: v for n, v in self.plan["changed"].items() if self.plan["sources"].get(n) != "user"} if self.plan else {}
 
     @property
     def unchecked(self):
@@ -138,9 +156,12 @@ def _feedback(built, bad):
 
 
 # ---- 往復 --------------------------------------------------------------------
-def design(llm, sandbox, request, budget=None, cancelled=lambda: False, on_step=lambda step: None):
-    """Design を返す。AI や隔離が使えなかったときも、例外ではなく status と message で知らせる。"""
-    budget, result, started = budget or Budget(), Design(), time.monotonic()
+def design(llm, sandbox, request, budget=None, cancelled=lambda: False, on_step=lambda step: None, base=None):
+    """Design を返す。AI や隔離が使えなかったときも、例外ではなく status と message で知らせる。
+
+    base（Base）を渡すと、その部品を依頼のとおりに直す。
+    """
+    budget, result, started = budget or (EDIT_BUDGET if base else Budget()), Design(), time.monotonic()
 
     def left():
         return budget.seconds - (time.monotonic() - started)
@@ -179,11 +200,28 @@ def design(llm, sandbox, request, budget=None, cancelled=lambda: False, on_step=
             if self.count >= budget.same:
                 raise _End("unfinished", f"同じ失敗が {self.count + 1} 回続いたため止めました: {failure}"[:600])
 
-    def make_plan():
-        base = [{"role": "system", "content": prompt.PLAN}, {"role": "user", "content": request}]
+    def measure_base():
+        """元の部品を作り直して測る。AI の試みではないので、回数には数えない。"""
+        guard()
+        try:
+            built = build_code(sandbox, base.code, base.params, base.material, max(1, min(budget.build_seconds, left())))
+        except CodeError as e:
+            raise _End("error", f"元の部品を作れません: {scrub(e)}") from e
+        note("base", ok=True)
+        return {"params": built["params"], "material": base.material, "parts": built["parts"]}
+
+    def current(before):
+        params = json.dumps(before["params"], ensure_ascii=False)
+        return f"今の部品\n材質 {before['material']}\n寸法 {params}\n{scrub(_measures(before))}\n\n今のコード\n```python\n{base.code}\n```"
+
+    def make_plan(before):
+        system, user = prompt.PLAN, request
+        if before:
+            system, user = system + prompt.EDIT_PLAN, f"依頼\n{request}\n\n{current(before)}"
+        opening = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         tail, repeats = [], Repeats()
         while True:
-            text = ask(base + tail)
+            text = ask(opening + tail)
             data = _json(text)
             if said := _said(data, "question"):
                 raise _End("question", said)
@@ -192,7 +230,7 @@ def design(llm, sandbox, request, budget=None, cancelled=lambda: False, on_step=
             try:
                 if data is None:
                     raise plans.PlanError("```json で囲んだ、正しい JSON を 1 つ返してください")
-                plan = plans.read(data, request)
+                plan = plans.read(data, request, before)
             except plans.PlanError as e:
                 note("plan", ok=False, error=str(e))
                 repeats.hit(str(e))
@@ -202,22 +240,14 @@ def design(llm, sandbox, request, budget=None, cancelled=lambda: False, on_step=
             note("plan", ok=True, plan=plan)
             return plan, data
 
-    def make_part(plan, data):
+    def make_part(plan, data, before):
         shown = json.dumps(data, ensure_ascii=False, indent=1)
-        base = [{"role": "system", "content": prompt.code_prompt()},
-                {"role": "user", "content": f"依頼\n{request}\n\n計画\n{shown}"}]
+        system, user = prompt.code_prompt(), f"依頼\n{request}\n\n計画\n{shown}"
         tries, repeats, best = [], Repeats(), -1.0
-        while True:
-            text = ask(base + [m for pair in tries[-KEEP:] for m in pair])
-            code = _block(text, "python", "py")
-            if code is None:
-                if said := _said(_json(text), "stop"):
-                    raise _End("stopped", said)
-                note("code", ok=False, error="コードがない")
-                repeats.hit("コードがない")
-                tries.append(({"role": "assistant", "content": text[:4000]},
-                              {"role": "user", "content": "```python で囲んだコードを 1 つ返してください。"}))
-                continue
+
+        def attempt(code):
+            """作って照合する。合格なら None、だめなら（同じ失敗かを見分ける文, AI に返す文）。"""
+            nonlocal best
             if result.builds >= budget.builds:
                 raise _End("unfinished", f"形を作る回数の上限（{budget.builds} 回）に達しました")
             result.builds += 1
@@ -229,28 +259,55 @@ def design(llm, sandbox, request, budget=None, cancelled=lambda: False, on_step=
                 if result.code is None:  # 形が 1 つもできなかったときに見られるように
                     result.code = code
                 guard()
-                repeats.hit(scrub(str(e)))
-                reply = f"コードを動かせませんでした。\n{scrub(failure)}\n\n直した全体のコードを返してください。"
-            else:
-                rows = plans.judge(plan, built)
-                bad = [r for r in rows if not r["ok"]]
-                note("build", ok=not bad, code=code, checks=rows, attempts=built["attempts"])
-                score = 1 - len(bad) / len(rows)
-                if score > best:
-                    best, result.code, result.built, result.checks = score, code, built, rows
-                guard()
-                if not bad:
+                return scrub(e), f"コードを動かせませんでした。\n{scrub(failure)}\n\n直した全体のコードを返してください。"
+            rows = plans.judge(plan, built) + (plans.judge_edit(plan, before, built) if before else [])
+            bad = [r for r in rows if not r["ok"]]
+            note("build", ok=not bad, code=code, checks=rows, attempts=built["attempts"])
+            score = 1 - len(bad) / len(rows)
+            if score > best:
+                best, result.code, result.built, result.checks = score, code, built, rows
+                result.changes = plans.differences(before, built) if before else []
+            guard()
+            if not bad:
+                return None
+            return "、".join(f"{r['part']} {r['name']}（実際 {r['got']}）".strip() for r in bad), _feedback(built, bad)
+
+        if before:
+            system, user = system + prompt.EDIT_CODE, f"{user}\n\n{current(before)}"
+            # 寸法や材質の値だけの変更なら、今のコードがそのまま使える。AI に書き直させない。
+            if set(plan["params"]) == set(before["params"]) and (plan["changed"] or plan["material"] != before["material"]):
+                failed = attempt(base.code)
+                if failed is None:
                     return
-                repeats.hit("、".join(f"{r['part']} {r['name']}（実際 {r['got']}）".strip() for r in bad))
-                reply = _feedback(built, bad)
-            tries.append(({"role": "assistant", "content": f"```python\n{code}\n```"}, {"role": "user", "content": reply}))
+                user += f"\n\n今のコードを、計画の寸法で動かした結果\n{failed[1]}"
+        opening = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        while True:
+            text = ask(opening + [m for pair in tries[-KEEP:] for m in pair])
+            code = _block(text, "python", "py")
+            if code is None:
+                if said := _said(_json(text), "stop"):
+                    raise _End("stopped", said)
+                note("code", ok=False, error="コードがない")
+                repeats.hit("コードがない")
+                tries.append(({"role": "assistant", "content": text[:4000]},
+                              {"role": "user", "content": "```python で囲んだコードを 1 つ返してください。"}))
+                continue
+            failed = attempt(code)
+            if failed is None:
+                return
+            repeats.hit(failed[0])
+            tries.append(({"role": "assistant", "content": f"```python\n{code}\n```"}, {"role": "user", "content": failed[1]}))
 
     try:
         if not isinstance(request, str) or not request.strip() or len(request) > MAX_REQUEST:
             raise _End("error", f"依頼は 1〜{MAX_REQUEST} 字で書いてください")
-        result.plan, data = make_plan()
-        make_part(result.plan, data)
+        before = measure_base() if base else None
+        result.plan, data = make_plan(before)
+        make_part(result.plan, data, before)
         result.status, result.message = "done", "すべての照合に合格しました"
+        if result.unasked:
+            result.message += "。依頼に無い値へ変えた寸法があります: " + "、".join(
+                f"{n} {a:g} → {'無し' if b is None else f'{b:g}'}" for n, (a, b) in result.unasked.items())
     except _End as e:
         result.status, result.message = e.status, str(e)
     except (LLMError, SandboxError) as e:

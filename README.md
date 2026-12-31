@@ -66,7 +66,7 @@ Rocky の画面は同じ PC の中からだけ開ける。
 .venv\Scripts\python -m pytest
 ```
 
-Core は不要。全部品・全サイズの寸法、保存の競合、Core が断ったときの扱い、書かれたコードが隔離から出られないことなどを確かめる（約 9 分。`-k "not sandbox and not design and not bench"` なら約 20 秒）。
+Core は不要。全部品・全サイズの寸法、保存の競合、Core が断ったときの扱い、書かれたコードが隔離から出られないことなどを確かめる（約 14 分。`-k "not sandbox and not design and not bench and not edit"` なら約 20 秒）。
 
 ### 書かれたコードの隔離
 
@@ -86,7 +86,7 @@ AI が書いたコードを動かすための隔離が、この PC で効くか�
 | `rocky/catalog.py` | 部品の一覧、寸法の範囲、照合に使う期待値 |
 | `rocky/shapes.py`・`worker.py` | 形を作る（build123d / bd_warehouse）。別プロセスで動く |
 | `rocky/kernel.py` | ワーカーの起動・時間切れ・作り置き |
-| `rocky/design.py`・`plan.py`・`prompt.py` | AI に計画とコードを書かせ、測って直させる往復、期待値との照合、指示文（画面には未接続） |
+| `rocky/design.py`・`plan.py`・`prompt.py` | AI に計画とコードを書かせ、測って直させる往復（新しく作る、今ある部品を直す）、期待値との照合、指示文（画面には未接続） |
 | `rocky/code_build.py`・`code_worker.py`・`wire.py` | 書かれたコードを隔離の中で動かし、測り、結果を検査する |
 | `rocky/sandbox.py`・`sandbox_win.py` | 隔離したプロセスの用意と、効いているかの確認 |
 | `bench/` | AI の設計力を測る課題と採点（開発用）。`python -m bench` で採点の正しさを確かめる |
