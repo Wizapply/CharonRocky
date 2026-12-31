@@ -1,0 +1,5 @@
+{
+  "httpPort": 8100,
+  "coreUrl": "http://127.0.0.1:8080",
+  "dataDir": "data"
+}

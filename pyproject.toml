@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "charon-rocky"
+description = "Generate, design and place mechanical assets for Charon Core"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dynamic = ["version"]
+# bd_warehouse 0.4.0 が build123d 0.14 未満を求める（docs/12-research/technology.md）。
+dependencies = ["build123d==0.13.0", "bd_warehouse==0.4.0", "numpy", "scipy"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.setuptools]
+packages = ["rocky"]
+
+[tool.setuptools.dynamic]
+version = { attr = "rocky.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

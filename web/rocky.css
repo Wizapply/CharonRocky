@@ -1,0 +1,39 @@
+/* Rocky だけの見た目。共通の部分は core.css（Core の web/style.css の写し）。 */
+#view { display: block; width: 100%; height: clamp(260px, calc(100vh - 350px), 78vh); border-radius: 8px;
+        background: #14161a; outline: none; touch-action: none; }
+#view:focus-visible { box-shadow: 0 0 0 2px #4a8fd0; }
+/* Core は映像の上で自前のカーソルを描くので消している。ここでは普通に出す。 */
+#stage, #stage * { cursor: default; }
+#stage #view { cursor: grab; }
+#stage button, #stage input { cursor: pointer; }
+#cut { width: 120px; margin: 0 6px; }
+#cut[hidden], #loading[hidden], #viewError[hidden] { display: none !important; }
+#viewError { position: absolute; left: 12px; right: 12px; bottom: 48px; padding: 8px 12px; border-radius: 6px;
+             background: #4a2a2aee; color: #ffd9d9; border: 1px solid #8a4a4a; font-size: 12px; }
+.rkHead { font-size: 13px; padding: 5px 11px; margin: 0; background: #2f5ea8; border: 1px solid #3d6fc0; border-radius: 5px; }
+.rkHead:hover:enabled { background: #3a6dbd; }
+.rkHead:disabled { background: #24262c; border-color: #3a3d45; }
+#assets .caret { display: none; }
+#assets .asHead { cursor: default; }
+#assets .asList { height: 150px; }
+.asItem:focus-visible { outline: 2px solid #4a8fd0; }
+.list .item { cursor: pointer; }
+.list .item small { margin-left: auto; color: #8b8f99; }
+.rkOk { color: #8cd5ad; }
+.rkBad { color: #ffb0a0; }
+.rkCheckRow { display: flex; gap: 6px; font-size: 11.5px; line-height: 1.7; }
+.rkCheckRow span:last-child { margin-left: auto; text-align: right; }
+#measure div { display: flex; justify-content: space-between; gap: 8px; }
+#sidebar .edRow input.bad { border-color: #c0604a; }
+#sizeLabel { position: absolute; right: 12px; bottom: 12px; font: 12px/1.6 ui-monospace, Consolas, monospace; color: #cfd6e2;
+             background: #17181ccc; padding: 4px 9px; border-radius: 6px; pointer-events: none; }
+#sizeLabel[hidden] { display: none; }
+#placeDialog { background: #1c1f26; color: #e8e8e8; border: 1px solid #363b45; border-radius: 8px; width: 380px; font-size: 13px; }
+#placeDialog::backdrop { background: #0009; }
+#placeDialog label { font-size: 12px; color: #b2c6e5; }
+#placeDialog .num { box-sizing: border-box; width: 100%; padding: 5px 7px; background: #13161c; color: #e8e8e8;
+                    border: 1px solid #3b424e; border-radius: 4px; }
+#placeDialog .rkCheck { display: block; margin-top: 12px; }
+.rkButtons { display: flex; justify-content: flex-end; gap: 8px; }
+.rkButtons button { font-size: 13px; padding: 7px 16px; margin: 0; background: #2a2d35; border: 1px solid #3a3d45; }
+.rkButtons .rkMain { background: #2f5ea8; border-color: #3d6fc0; }

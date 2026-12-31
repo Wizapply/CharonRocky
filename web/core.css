@@ -1,0 +1,1760 @@
+/* WizEngine web UI styles. Served from web/style.css; edit + reload,
+   no rebuild needed (the build copies web/ next to the executable). */
+  body { font-family: system-ui, sans-serif; background:#20242c; color:#e8e8e8;
+         margin:0; padding:0; -webkit-user-select:none; user-select:none; }
+  /* 応力の設定欄。単位は入力欄の右端にそろえる。 */
+  #sidebar { --panel-bg:#1c1f26; --panel-edge:#363b45; --field-bg:#13161c;
+    --field-edge:#3b424e; --panel-label:#b2c6e5; }
+  .stressPanel, .propertyGroup, .sbPane > .sbSec:not(#secObj,#secAddComp) {
+    box-sizing:border-box; min-width:0; border:1px solid var(--panel-edge); border-radius:6px; background:var(--panel-bg);
+    font-size:12px; line-height:1.5; font-variant-numeric:tabular-nums; color:#d2d7e0; }
+  .stressPanel summary, .propertyGroup summary { cursor:pointer; }
+  .stressPanel > summary, .propertyGroup > summary { display:flex; align-items:center; gap:7px; padding:7px 8px;
+    font-weight:600; color:#e6eaf2; border-radius:5px; }
+  .stressPanel > summary:hover, .propertyGroup > summary:hover { background:#262b35; }
+  :is(.stressPanel,.propertyGroup) > summary::before, #sidebar button.sbSecHead::before {
+    content:""; width:5px; height:5px; flex:none;
+    border:solid #aab4c4; border-width:0 1.5px 1.5px 0; transform:rotate(-45deg); }
+  :is(.stressPanel,.propertyGroup)[open] > summary::before, #sidebar button.sbSecHead[aria-expanded=true]::before {
+    transform:rotate(45deg) translateY(-2px); }
+  .stressBadge { margin-left:auto; padding:1px 5px; color:#afbacb; background:#303541;
+    border-radius:4px; font-size:10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:38%; }
+  .stressBadge.on { color:#86e4bd; background:#1d3f38; }
+  .stressPanel .warn { color:#ffb381; }
+  .stressBody, .propertyBody { border-top:1px solid #343943; padding:8px; }
+  .stressBody, .stressBody :is(form,#strengthFields,#stParams,#solidForces):not([hidden]) {
+    display:grid; grid-template-columns:minmax(0,1fr); gap:6px; }
+  .stressHeading { display:flex; justify-content:space-between; color:#b2c6e5; font-size:11px;
+    font-weight:600; margin-top:4px; padding-top:7px; border-top:1px solid #343943; }
+  .stressHeading:first-child { margin:0; border:0; padding:0; }
+  .stressField:not([hidden]) { display:grid; grid-template-columns:clamp(77px,40%,150px) minmax(0,1fr);
+    align-items:center; gap:5px; position:relative; }
+  #sidebar .edRow[data-unit] { position:relative; }
+  #sidebar .edRow[data-unit] > input.num { padding-right:34px; }
+  :is(.stressField,.edRow)[data-unit]::after { content:attr(data-unit); position:absolute; right:6px;
+    color:#a4adbd; font-size:10px; pointer-events:none; }
+  #paneEditor .stressPanel :is(input,select) { width:100%; min-width:0; max-width:none;
+    box-sizing:border-box; padding:3px 6px; margin:0; height:25px; border-radius:4px;
+    font:inherit; background:var(--field-bg); color:#edf0f6; border:1px solid var(--field-edge); color-scheme:dark; }
+  #paneEditor .stressField[data-unit] .num { padding-right:34px; }
+  #sidebar :is(input,select,button,summary):focus-visible {
+    outline:2px solid #7baff3; outline-offset:1px; }
+  .solidTriple { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px; }
+  .solidTriple label { display:flex; gap:4px; min-width:0; align-items:center; font-size:11px; color:#ff9997; }
+  .solidTriple label:nth-child(2) { color:#97d395; }
+  .solidTriple label:nth-child(3) { color:#8cbcff; }
+  .stressActions, .stressPresets { display:flex; gap:5px; }
+  #paneEditor .stressPanel button { background:#2c313b; color:#dae0eb; border:1px solid #414958;
+    font-size:12px; padding:5px 9px; border-radius:4px; min-width:0; }
+  #paneEditor .stressPanel .stressApply { flex:1; background:#315582; border-color:#4e77aa; color:white; }
+  #paneEditor .stressPresets button { flex:1; font-size:11px; padding:3px 1px; }
+  #paneEditor .stressPresets button[aria-pressed=true] { color:#bcdcff; background:#233851; border-color:#507aa9; }
+  #paneEditor .stressPanel button:hover:enabled { filter:brightness(1.22); }
+  #paneEditor .stressPanel button:disabled { opacity:.5; cursor:default; }
+  .stressBody small, .stressHelp, .stressNote { font-size:11px; line-height:1.55; color:#abb5c4; }
+  .stressHelp summary { color:#a6bfe3; }
+  .stressNote { white-space:pre-line; overflow-wrap:anywhere; }
+  .stressNote:empty { display:none; }
+  .stressResults:not([hidden]) { background:#12171f; padding:7px 8px; border-radius:4px; }
+  .stressResults > div:not([hidden]) { display:flex; justify-content:space-between; gap:4px; }
+  .stressResults b { color:#d0e5ff; }
+  .stressResults small { display:block; margin-top:4px; }
+  #stResult .stressResults { margin-top:6px; font-size:12px; }
+  #solidLegend { position:absolute; top:12px; right:12px; z-index:3; pointer-events:none;
+    background:#101722e8; color:#f6f8fc; border:1px solid #ffffff24; border-radius:7px;
+    padding:8px 11px; font-size:12px; line-height:1.5; width:180px; max-width:60%; box-sizing:border-box;
+    overflow-wrap:anywhere; font-variant-numeric:tabular-nums; box-shadow:0 3px 10px #0002; }
+  .solidLegendHead { display:flex; justify-content:space-between; align-items:center; gap:6px; }
+  #solidName { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #solidSource { flex:none; color:#b7c6d9; font-size:10px; }
+  #solidReading { color:#d1dbeb; font-size:11px; }
+  #solidReading b { display:block; font-size:15px; color:white; }
+  #solidScale { font-size:10px; color:#cbd6e5; }
+  #solidScale > div { height:6px; border-radius:3px; margin:5px 0 2px;
+    background:linear-gradient(to right,#2753db,#10bff3,#20d286,#ffd530,#ed3a2f); }
+  #solidUpper { float:right; }
+  /* ドラッグ操作中の文字選択を防ぎ、入力欄では選択・コピーを許可する。 */
+  input, textarea, [contenteditable]:not([contenteditable="false"]) {
+    -webkit-user-select: text; user-select: text;
+  }
+  /* One scrollbar look for the whole app: the OS default is a bright slab on
+     this dark page. Firefox reads the two scrollbar-* properties, Chromium and
+     Safari the ::-webkit- rules. */
+  html { scrollbar-width: thin; scrollbar-color: #3a3d45 #20242c; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-track { background: #20242c; }
+  ::-webkit-scrollbar-thumb {
+    background: #3a3d45; border-radius: 5px; border: 2px solid #20242c;
+  }
+  ::-webkit-scrollbar-thumb:hover { background: #4a4e58; }
+  ::-webkit-scrollbar-corner { background: #20242c; }
+  h2 { margin:0 0 12px; }
+  #stage { position:relative; width:100%; }
+  /* Chrome auto-hides the pointer over a fullscreened <video> and CSS cannot
+     override that. This transparent layer sits on top, so the cursor is never
+     actually over the video element and stays visible. It also receives the
+     camera drag/wheel events. */
+  /* Shown over the video until the first frames actually render, so the black
+     rectangle at startup reads as "loading" rather than "broken". */
+  #loading {
+    position:absolute; inset:0; z-index:3; display:flex; gap:12px;
+    align-items:center; justify-content:center; pointer-events:none;
+    color:#8b8f99; font-size:14px; background:#15171b; border-radius:10px;
+  }
+  #loading.done { display:none; }
+  #loading .spin {
+    width:18px; height:18px; border-radius:50%;
+    border:2px solid #303239; border-top-color:#7c828e;
+    animation:spin 0.9s linear infinite;
+  }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  #hit { position:absolute; inset:0; z-index:1;
+         /* The stage owns its gestures: no page scroll, pinch-zoom or long
+            press callout while dragging objects or the camera. */
+         touch-action:none; -webkit-user-select:none; user-select:none;
+         -webkit-touch-callout:none; }
+  /* The browser force-hides the OS pointer over (fullscreen) video and
+     fighting that is unreliable. So over the stage we always hide the OS
+     pointer on purpose and draw our own arrow that follows the mouse -
+     windowed and fullscreen behave identically. */
+  #stage, #stage * { cursor:none; }
+  /* Coarse pointer (touch): no software cursor, so leave the OS alone. */
+  @media (pointer: coarse) { #stage, #stage * { cursor:auto; } }
+  #cursor { position:fixed; left:0; top:0; z-index:2147483647;
+            pointer-events:none; display:none; width:22px; height:22px; }
+  #cursor.show { display:block; }
+  /* Ctrl held = camera mode (orbit/pan/zoom): show a crosshair instead of
+     the arrow. The arrow's hotspot is its top-left tip; the crosshair's is
+     its centre, hence the negative margins (half the 22px box). */
+  #cursor .curCross { display:none; }
+  #cursor.cross .curArrow { display:none; }
+  #cursor.cross .curCross { display:block; }
+  #cursor.cross { margin-left:-11px; margin-top:-11px; }
+  /* The stream is 1080p by default; the browser scales it to the window. */
+  #video { width:100%; aspect-ratio:16/9; border-radius:8px;
+           background:#000; display:block; object-fit:contain;
+           image-rendering:auto; }
+  /* Fullscreen: fill the screen, drop the rounded corners, keep 16:9. */
+  #stage:fullscreen { background:#000; }
+  #stage:fullscreen #video { height:100vh; aspect-ratio:auto; border-radius:0; }
+  #stage:fullscreen #error { height:100vh; aspect-ratio:auto; border-radius:0; }
+  #fsBtn { position:absolute; right:10px; bottom:10px; z-index:2; font-size:13px;
+           padding:6px 12px; margin:0; background:rgba(30,34,42,.72);
+           opacity:0; transition:opacity .15s ease; }
+  #stage:hover #fsBtn { opacity:1; }
+  #fsBtn:hover:enabled { background:rgba(58,69,83,.9); }
+  /* In fullscreen the button is pointless (Esc or F leaves); hide it. */
+  #stage:fullscreen #fsBtn { display:none; }
+  /* 映像左上のツールバー: ギズモ（#gizmoBar）と、その下にテレインの筆
+     （#terrainBar、同じ見た目）。2 本は入れ物 #viewBars に縦に積む。入れ物は
+     #hit (z=1) より上の z=2 にあるが pointer-events:none でクリックを #hit へ
+     通し、クリックを受けるのはバー自体だけ。狭い画面ではバーの中で折り返す。
+     フルスクリーンでも出しておく - ギズモのモードの現在値が見えないと
+     ドラッグの結果が予想できないため。 */
+  #viewBars {
+    position:absolute; left:10px; right:10px; top:10px; z-index:2;
+    display:flex; flex-direction:column; align-items:flex-start; gap:6px;
+    pointer-events:none;
+  }
+  #gizmoBar, #terrainBar {
+    pointer-events:auto; max-width:100%; box-sizing:border-box;
+    display:flex; flex-wrap:wrap; align-items:center; gap:3px; padding:4px;
+    background:rgba(23,24,28,.82); border:1px solid rgba(58,61,69,.85);
+    border-radius:8px;
+  }
+  #gizmoBar[hidden], #terrainBar[hidden] { display:none; }
+  #gizmoBar button, #terrainBar button {
+    margin:0; padding:4px 10px; font-size:14px; line-height:1.25;
+    background:transparent; color:#c9ced6;
+    border:1px solid transparent; border-radius:5px;
+  }
+  #gizmoBar button:hover:enabled, #terrainBar button:hover:enabled {
+    background:rgba(58,69,83,.9);
+  }
+  #gizmoBar button.on, #terrainBar button.on {
+    background:#2f4a72; border-color:#4a70ad; color:#eaf1fb;
+  }
+  #gizmoBar #gzSpace { font-size:11.5px; }
+  #gizmoBar .gzSep, #terrainBar .gzSep {
+    width:1px; height:16px; background:#3a3d45; margin:0 3px;
+  }
+  #terrainBar label { display:flex; align-items:center; gap:4px;
+                      font-size:11.5px; color:#c9ced6; margin:0 2px; }
+  #terrainBar input { width:56px; margin:0; padding:2px 4px; }
+  #terrainBar select { margin:0; padding:2px 4px; max-width:none; }
+  /* テクスチャの無い層（選べるが灰色）。選択欄そのものも、選んでいる層が
+     そうなら灰色にする。 */
+  #terrainBar select.noTex, #terrainBar option.noTex { color:#7d828c; }
+  #terrainBar select option:not(.noTex) { color:#dfe2e7; }
+  /* 🌲 散布の欄のまとまり（原型・密度・間隔・ばらつき）。バーと同じく横に並べる。 */
+  #tbScatter { display:flex; flex-wrap:wrap; align-items:center; gap:3px; }
+  #tbScatter[hidden] { display:none; }
+  /* 🖌 で塗れない・テクスチャが無いときの知らせ（層の選択の隣）。 */
+  #tbLayerNote { font-size:11.5px; color:#f0c060; margin:0 2px; }
+  #tbLayerNote[hidden] { display:none; }
+  #error { display:none; width:100%; aspect-ratio:16/9;
+           border-radius:8px; background:#2a1c1c; border:1px solid #7a3b3b;
+           box-sizing:border-box; padding:24px; text-align:center;
+           flex-direction:column; align-items:center; justify-content:center;
+           gap:10px; }
+  #error.show { display:flex; }
+  #error .title { color:#ff8a8a; font-size:20px; font-weight:600; }
+  #error .body { color:#e0bcbc; font-size:14px; max-width:46ch; line-height:1.6; }
+  .controls { margin-top:14px; }
+  button { font-size:16px; padding:10px 18px; margin:0 8px 8px 0; border:0;
+           border-radius:6px; background:#e0762e; color:#fff; cursor:pointer; }
+  button:hover:enabled { background:#f08a45; }
+  button:disabled { background:#4a4f59; color:#98a0ab; cursor:not-allowed; }
+  .hint { opacity:.6; font-size:13px; margin-top:6px; }
+  .tune { margin-top:10px; display:flex; flex-wrap:wrap; align-items:center;
+          gap:8px; font-family: ui-monospace, Consolas, monospace; font-size:13px;
+          color:#a9b4c2; }
+  .tune button { font-size:13px; padding:6px 12px; margin:0; background:#3a4553; }
+  .tune button:hover:enabled { background:#4a5666; }
+  .tune .val { color:#e8e8e8; min-width:3.5em; display:inline-block; }
+  #status { opacity:.6; font-size:13px; }
+  #perf { font-family: ui-monospace, Consolas, monospace; font-size:12.5px;
+          color:#a9b4c2; background:#191d24; border:1px solid #323b48;
+          border-radius:6px; padding:8px 12px; margin-top:12px;
+          box-sizing:border-box; display:flex; flex-wrap:wrap;
+          gap:6px 22px; }
+  #perf b { color:#e8e8e8; font-weight:600; }
+  #perf .warn, .edHint.warn { color:#ffb38a; }
+
+  /* ---- Sidebar (Unity-ish docked panel) ---------------------------------- */
+  /* The page's global button style is big and orange; everything inside the
+     sidebar opts out of it, otherwise the panel is unusable. */
+  #app { display: flex; align-items: stretch; min-height: 100vh; }
+  #main { flex: 1 1 auto; min-width: 0; padding: 12px 16px 20px; }
+  /* Sizes the user can drag. Kept as variables so the handles only ever set a
+     single property, and both are restored on the next visit. */
+  :root {
+    --sb-width: 250px;
+    /* Height of each scrollable section body. The sections keep their natural
+       height until the user drags a grip, so these are just the starting
+       points. */
+    --cameras-height: 96px;
+    --objects-height: 260px;
+    --events-height: 132px;
+    --inspector-height: 96px;
+  }
+  #sidebar {
+    flex: 0 0 var(--sb-width); width: var(--sb-width); box-sizing: border-box;
+    background: #17181c; border-right: 1px solid #303239;
+    padding: 10px 10px 14px;
+    display: flex; flex-direction: column; gap: 12px;
+    position: sticky; top: 0; align-self: flex-start;
+    height: 100vh; overflow: hidden;
+  }
+  #sidebar.hidden { display: none; }
+  /* Vertical splitter between the panel and the view. It is wider than it
+     looks so it stays easy to hit with a mouse or a finger. */
+  #sbResize {
+    flex: 0 0 10px; margin-left: -5px; margin-right: -4px; z-index: 41;
+    cursor: col-resize; touch-action: none; align-self: stretch;
+    background: transparent; position: relative;
+    display: flex; align-items: center; justify-content: center;
+  }
+  #sbResize::before {
+    content: ''; position: absolute; top: 0; bottom: 0; left: 50%;
+    width: 1px; background: #303239;
+  }
+  #sbResize::after {
+    content: ''; position: relative; width: 4px; height: 42px;
+    border-radius: 2px; background: #4a4e58;
+    box-shadow: 0 0 0 3px #20242c;
+  }
+  #sbResize:hover::after, #sbResize.dragging::after { background: #7c828e; }
+  #sidebar.hidden + #sbResize { display: none; }
+  /* Horizontal splitter inside the panel, under the hierarchy list. Drawn as a
+     visible grip rather than an invisible strip: a handle nobody can find is
+     the same as no handle at all. */
+  .rowResize {
+    flex: 0 0 14px; cursor: row-resize; touch-action: none;
+    position: relative; display: flex; align-items: center;
+    justify-content: center;
+  }
+  /* A full-width rule marks the boundary... */
+  .rowResize::before {
+    content: ''; position: absolute; left: 0; right: 0; top: 50%;
+    height: 1px; background: #303239;
+  }
+  /* ...with a short pill sitting on top of it, so the line reads as a border
+     and the pill as something you can pull. */
+  .rowResize::after {
+    content: ''; position: relative; height: 4px; width: 42px;
+    border-radius: 2px; background: #4a4e58;
+    box-shadow: 0 0 0 3px #17181c;  /* punch a gap in the rule behind it */
+  }
+  .rowResize:hover::after, .rowResize.dragging::after { background: #7c828e; }
+  /* While dragging, keep the pointer's cursor everywhere and stop text from
+     being selected across the page. */
+  body.resizing-col, body.resizing-col * { cursor: col-resize !important; }
+  body.resizing-row, body.resizing-row * { cursor: row-resize !important; }
+  body.resizing-col, body.resizing-row { user-select: none; }
+  /* ---- 映像エリアのヘッダー --------------------------------------------
+     サイドバー開閉（☰）・シーン名・モード切替。サイドバーを隠しても
+     ここだけで一通り操作が続けられる。モードの切替はトグルスイッチ 1 個
+     （.modeSwitch）。 */
+  #viewHead {
+    display: flex; align-items: center; gap: 8px; margin: 0 0 10px;
+    min-height: 32px;
+    /* 左右のサイドバーを開いて映像エリアが狭いときは、右端のボタン（モード・
+       🤖 AI）がはみ出して隠れないように折り返す。 */
+    flex-wrap: wrap; row-gap: 6px;
+  }
+  #vhSidebar {
+    font-size: 15px; padding: 5px 10px; margin: 0; cursor: pointer;
+    background: #24262c; color: #ddd; border: 1px solid #3a3d45;
+    border-radius: 5px;
+  }
+  #vhSidebar:hover { background: #30333a; }
+  /* 音のミュート（audio.js）。鳴っている間は少し明るく。 */
+  #vhAudio {
+    font-size: 14px; padding: 4px 9px; margin: 0; cursor: pointer;
+    background: #24262c; color: #ddd; border: 1px solid #3a3d45;
+    border-radius: 5px;
+  }
+  #vhAudio:hover { background: #30333a; }
+  #vhAudio.on { border-color: #4a70ad; }
+  #vhAudio[hidden] { display: none; }
+  /* オーディオソースのカード（Inspector / World タブ）。 */
+  .auCard { border: 1px solid #33363d; border-radius: 6px; padding: 6px 6px 2px;
+            margin: 0 0 8px; background: #1d1f24; }
+  .auCard .auClip { max-width: 150px; }
+  .auCard button { padding: 2px 7px; }
+  .auBlend { display: inline-block; min-width: 34px; text-align: right; color: #aab; }
+  /* プレハブ編集モードの表示（映像ヘッダー）。戻るボタンと名前。 */
+  .vhPrefab { display: inline-flex; align-items: center; gap: 8px; margin-left: 10px;
+              padding: 2px 8px; border-radius: 6px; background: #2a3550;
+              border: 1px solid #4a70ad; color: #dfe7f5; font-size: 12px; }
+  /* display を指定したクラスは hidden 属性（UA の display:none）に勝ってしまう
+     ので、明示して隠す。プレハブ編集モードのときだけ出る。 */
+  .vhPrefab[hidden] { display: none; }
+  .vhPrefab button { font-size: 12px; padding: 3px 8px; margin: 0; background: #3a4d78; }
+  .vhPrefab button:hover:enabled { background: #4a63a0; }
+  /* 階層一覧: プレハブ付き / 車両の目印 */
+  .item .tag { font-size: 10px; color: #9fb4d8; margin-left: 4px; }
+  #edPartList .ndItem.sel { background: #232b3a; border-color: #4a70ad; }
+  .vhTitle {
+    font-weight: 600; font-size: 15px; color: #e8e8e8; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .vhCam { font-size: 11px; color: #8b8f99; white-space: nowrap; }
+  .vhSpacer { flex: 1 1 auto; }
+
+  .sbHead { display: flex; align-items: center; gap: 8px; }
+  .sbLogo { height: 26px; width: 26px; border-radius: 50%; background: #fff; flex: 0 0 auto; }
+  .sbTitle { font-weight: 600; font-size: 15px; }
+  .sbSub { opacity: .55; font-size: 11px; }
+
+  /* 選択したタブを下のパネルにつなげる。 */
+  .sbTabs {
+    display:flex; gap:3px; flex:none; align-items:stretch;
+    margin:0 -10px; padding:5px 8px 0;
+    background:#101114; border-bottom:1px solid #303239;
+  }
+  .sbTab {
+    flex:1 1 0; min-width:0; margin:0; padding:7px 0 8px;
+    font-size:clamp(10px, 4.1cqi, 12px); text-wrap:balance;
+    background:transparent; color:#9aa0aa; border:1px solid transparent; border-bottom:none;
+    border-radius:8px 8px 0 0; position:relative; top:1px;
+  }
+  .sbTab:hover:enabled { background: #1c1e24; color: #c3c8d0; }
+  .sbTab.active, .sbTab.active:hover:enabled { background:#17181c; color:#e6e9ee; border-color:#303239; }
+  /* A pane fills the panel and, like the sidebar itself, only lets the
+     hierarchy shrink - see .sbSec.grow. */
+  .sbPane {
+    display: flex; flex-direction: column; gap: 8px;
+    flex: 1 1 auto; min-height: 0;
+    /* The pane is the sidebar's scroll container: on short windows the
+       content used to be clipped by #sidebar's overflow:hidden - now it
+       scrolls as a whole. Sections keep their own drag-resize heights. */
+    overflow-y: auto;
+    scrollbar-width: thin; scrollbar-color: #3a3d45 transparent;
+    overscroll-behavior: contain;
+    padding-right: 2px;  /* breathing room so the bar doesn't cover content */
+  }
+  .sbPane[hidden] { display: none; }
+  .versions {
+    font: 11px/1.7 ui-monospace, Consolas, monospace;
+    color: #8b919c; background: #101114;
+    border: 1px solid #262930; border-radius: 4px; padding: 7px 9px;
+  }
+  .versions .vTitle { color: #c8cdd6; font-size: 12px; }
+  .versions .vLib { display:flex; justify-content:space-between; gap:0 8px; flex-wrap:wrap; overflow-wrap:anywhere; }
+  .strSel {
+    background: #212329; color: #dfe2e7; border: 1px solid #3a3d45;
+    border-radius: 4px; font-size: 12px; padding: 3px 6px; max-width: 55%;
+  }
+  #strKbps { width: 55%; accent-color: #5b8dd9; }
+  .tuneRow {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; font-size: 12px; color: #b8bcc4;
+  }
+  .tuneRow .val { color: #e8e8e8; }
+  .tuneRow .btns { display: flex; gap: 4px; }
+  .tuneRow button {
+    margin: 0; padding: 4px 8px; font-size: 11px; min-width: 30px;
+    background: #2a2d34; color: #dfe2e7; border: 1px solid #3a3d45;
+    border-radius: 4px;
+  }
+  .tuneRow button:hover:enabled { background: #343841; }
+  #link { margin-top: 8px; font-size: 12px; color: #8b8f99;
+          font-family: ui-monospace, Menlo, Consolas, monospace; }
+  #link b { color: #c8ccd4; font-weight: 600; }
+
+  .sbHead, .sbSec { flex: 0 0 auto; }
+  .sbSec { display: flex; flex-direction: column; gap: 6px; }
+  /* hidden 属性を上の display:flex に負けさせない（.sbPane[hidden] や
+     #assets[hidden] と同じ理由）。secGizmo（⚙ で開閉）と secJoint（選択中
+     のみ）は hidden の出し入れで表示を切り替えるため、これが無いと常時
+     表示になる。 */
+  .sbSec[hidden] { display: none; }
+  /* Only the hierarchy absorbs leftover space - and it scrolls instead of
+     squashing its rows. Everything else keeps its natural height. */
+  /* A sized section owns exactly the height its variable says; its body
+     scrolls when the content is taller. */
+  .sbSec[data-sec="cameras"]   { flex: 0 0 var(--cameras-height); }
+  .sbSec[data-sec="objects"]   { flex: 0 0 var(--objects-height); }
+  .sbSec[data-sec="events"]    { flex: 0 0 var(--events-height); }
+  .sbSec[data-sec="inspector"] { flex: 0 0 var(--inspector-height); }
+  .sbSec[data-sec] { min-height: 44px; overflow: hidden; }
+  .sbSec[data-sec].collapsed { flex: 0 0 auto; min-height: 0; }
+  .sbSecHead, .sbRow, .filter, .inspector, #sidebar button.wide,
+  .list > .item { flex: 0 0 auto; }
+  .sbSecHead {
+    font-size:12px; line-height:1.5; font-weight:600; color:#e6eaf2;
+    display:flex; justify-content:space-between; align-items:center; gap:7px;
+    user-select:none; padding:7px 8px; border-bottom:1px solid var(--panel-edge);
+  }
+  #sidebar button.sbSecHead { text-align:left; justify-content:flex-start; background:none;
+    font:inherit; font-weight:600; color:#e6eaf2; border:0; border-radius:5px;
+    margin:0 -8px; padding:7px 8px; cursor:pointer; }
+  #sidebar button.sbSecHead[aria-expanded=true] {
+    border-radius:5px 5px 0 0; border-bottom:1px solid var(--panel-edge); }
+  #sidebar button.sbSecHead:hover:enabled { background:#262b35; }
+  :is(#paneEditor,#panePhysics) > .sbSec:not(#secObj,#secAddComp) { padding:0 8px 8px; }
+  :is(#paneEditor,#panePhysics) > .sbSec.settingsClosed:not(#secObj,#secAddComp) { padding-bottom:0; }
+  /* 一部の動的な欄は style.display を持つので、畳んだ節の中だけ優先する。 */
+  .sbSec.settingsClosed > :not(.sbSecHead) { display:none !important; }
+  #secObj > .sbSecHead { padding:1px 0 5px; color:var(--panel-label); }
+  #edProps:not([hidden]), .propertyBody, #edProps > :is(#edSoftBlock,#edVehicleBlock,#edNodeBeamObj):not([hidden]) {
+    display:flex; flex-direction:column; gap:6px; min-width:0; }
+  #edProps > :is(#edSoftBlock,#edVehicleBlock,#edNodeBeamObj):not([hidden]) {
+    padding:8px; border:1px solid var(--panel-edge); border-radius:6px; background:var(--panel-bg); }
+  #sidebar .sbCount:not(:empty) { color:var(--panel-label); padding:1px 6px; background:#303541;
+    font-size:10px; line-height:1.5; margin-left:auto; border-radius:4px; font-variant-numeric:tabular-nums; }
+  #sidebar .edLabel { margin:5px 0 0; padding-top:7px; border-top:1px solid var(--panel-edge);
+    font-weight:600; font-size:11px; letter-spacing:normal; text-transform:none; color:var(--panel-label); }
+  #sidebar .edLabel:first-child { margin-top:0; border:0; padding:0; }
+  #sidebar .edLabel > span:only-child { float:right; font-weight:400; color:#abb5c4; }
+  #sidebar .edHint:not(.warn) { color:#aab4c4; overflow-wrap:anywhere; }
+  #sidebar .sbSec :is(.num,.txt,select):not(.stressPanel *) {
+    background:var(--field-bg); color:#edf0f6; border:1px solid var(--field-edge); border-radius:4px;
+    box-sizing:border-box; min-width:0; min-height:25px; font-size:12px; font-family:inherit;
+    font-variant-numeric:tabular-nums; color-scheme:dark; }
+  #sidebar .sbSec select { max-width:100%; padding:2px 4px; }
+  #sidebar .sbSec :is(input,select):disabled { opacity:.52; }
+  #sidebar .sbSec :is(input,select):not(:disabled):hover { border-color:#566479; }
+  #sidebar .edRow.btnRow { flex-wrap:wrap; gap:5px; }
+  #sidebar .edRow.btnRow button { overflow-wrap:anywhere; }
+  #sidebar :is(.edRow,.tuneRow,.propertyBody) button:not(.danger,.on,.stressApply) {
+    min-height:25px; border-radius:4px; }
+  /* Collapsible sections: the caret rotates and the body is hidden. A
+     collapsed section must not keep its flex-grow either, or it would still
+     reserve the space it is no longer using. */
+  .caret {
+    display: inline-block; width: 0; height: 0; margin-right: 6px;
+    border-left: 4px solid currentColor;
+    border-top: 3.5px solid transparent; border-bottom: 3.5px solid transparent;
+    transform: rotate(90deg); transition: transform .12s ease;
+    vertical-align: middle;
+  }
+  .sbSec.collapsed .caret { transform: rotate(0deg); }
+  .sbSec.collapsed .secBody { display: none; }
+  /* A collapsed section leaves nothing to drag. */
+  .sbSec.collapsed + .rowResize { display: none; }
+  #paneScene .sbSecHead { cursor:pointer; }
+  #paneScene .sbSecHead:hover { background:#262b35; border-radius:5px; }
+  #paneScene .collapsed .sbSecHead { border-bottom:none; }
+  #paneScene .secBody { padding:0 5px 5px; }
+  #paneScene .filter { background:var(--field-bg); border-color:var(--field-edge); }
+  #paneScene .item.sel { background:#233851; border-color:#507aa9; }
+  #paneScene .item .sub:not(.busy) { color:#abb5c4; }
+  #paneScene .item > span:not(.dot) { overflow:hidden; text-overflow:ellipsis; }
+  #playback { padding:6px; }
+  #playback #simTime { margin:0; color:#d0e5ff; }
+  #playback #btnPlay:enabled { background:#315582; border-color:#4e77aa; color:white; }
+  #playback #btnPlay:hover:enabled { background:#3d679a; }
+  #playback .speedRow:not(.fast) select { background:var(--field-bg); border-color:var(--field-edge); color-scheme:dark; }
+  .secBody { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+  .secBody.grow { flex: 1 1 auto; }
+  .playRow { flex: 0 0 auto; flex-direction: row !important; gap: 8px; }
+  /* The #sidebar-prefixed selector is needed to out-rank the base
+     "#sidebar button.wide { width:100% }" rule - without it each button
+     keeps 100% width and the pair overflows the sidebar. min-width:0 lets
+     the flex items shrink below their label's natural width. */
+  #sidebar .playRow button.wide {
+    flex: 1 1 0; width: auto; min-width: 0;
+    text-align: center; white-space: nowrap; overflow: hidden;
+    text-overflow: ellipsis;
+    /* Fixed height: the ▶/⏸ glyphs have different metrics depending on the
+       font that supplies them, which made the button change height with its
+       label. */
+    height: 31px; padding-top: 0; padding-bottom: 0; line-height: 29px;
+  }
+  #simTime {
+    flex: 0 0 auto; margin-top: -6px;
+    font: 12px/1.4 ui-monospace, Consolas, monospace;
+    color: #98a0ab; text-align: center; letter-spacing: 0.03em;
+  }
+  /* 時間の速さ（Play / Reset の下）。1x 以外はスローモーション中だと
+     分かるよう色を付ける。 */
+  .speedRow { flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
+              font-size: 12px; color: #9aa0aa; white-space: nowrap; }
+  .speedRow[hidden] { display: none; }
+  .speedRow select { flex: 1 1 auto; min-width: 0; font-size: 12px; padding: 4px;
+                     margin: 0; background: #24262c; color: #c8ccd4;
+                     border: 1px solid #3a3d45; border-radius: 5px; }
+  .speedRow.slow { color: #f0c060; }
+  .speedRow.fast { color: #7fd0ff; }
+  .speedRow.fast select { border-color: #2a6a9a; color: #bfe6ff; background: #1c2c3a; }
+  /* 1 ステップ / ×10 / 時刻まで: 3 つを横に繋げた分割ボタン（セグメント）。 */
+  .stepRow { flex: 0 0 auto; display: flex; padding: 2px; gap: 2px;
+             background: #1b1d22; border: 1px solid #33363e; border-radius: 8px;
+             box-shadow: inset 0 1px 2px rgba(0,0,0,.35); }
+  .stepRow[hidden] { display: none; }
+  #sidebar .stepRow .stepBtn {
+    flex: 1 1 auto; min-width: 0; margin: 0; padding: 6px 3px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    font-size: 12px; font-weight: 500; letter-spacing: .01em; white-space: nowrap;
+    color: #c9cdd5; background: transparent; border: 0; border-radius: 6px;
+    transition: background .12s ease, color .12s ease, transform .06s ease;
+  }
+  #sidebar .stepRow .stepBtn span { overflow: hidden; text-overflow: ellipsis; }
+  #sidebar .stepRow .stepBtn:not(#runToBtn) { flex-shrink: 0; }  /* 長くなるのは時刻までだけ */
+  #sidebar .stepRow .stepBtn svg { flex: 0 0 auto; width: 12px; height: 12px;
+                                   fill: currentColor; opacity: .85; }
+  #sidebar .stepRow .stepBtn:hover:enabled { background: #2c3038; color: #fff; }
+  #sidebar .stepRow .stepBtn:active:enabled { background: #363b45; transform: translateY(1px); }
+  #sidebar .stepRow .stepBtn:focus-visible { outline: 2px solid #4a8fd0; outline-offset: -2px; }
+  #sidebar .stepRow .stepBtn.on { background: linear-gradient(#24507a, #1d4064); color: #e2f2ff;
+                                  box-shadow: 0 0 0 1px #3a78b0 inset; }
+  #sidebar .stepRow .stepBtn.on svg { opacity: 1; }
+  .speedRow.slow select { border-color: #a07a2a; color: #f6dc9c; background: #3a3020; }
+  #evtClear { cursor: pointer; }
+  #evtClear:hover { color: #b8bcc4; }
+  .evtList {
+    font-size: 11px; line-height: 1.45;
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+  }
+  .evtList .evt { display: flex; gap: 6px; padding: 1px 2px; }
+  .evtList .evt .t { color: #6b6f78; flex: 0 0 auto; }
+  .evtList .evt .m { color: #b8bcc4; overflow: hidden;
+                     text-overflow: ellipsis; white-space: nowrap; }
+  .sbCount { color: #6b6f78; letter-spacing: 0; text-transform: none; }
+  .sbRow { display: flex; flex-direction: column; gap: 5px; }
+  #sidebar button.wide {
+    width: 100%; text-align: left; margin: 0;
+    font-size: 13px; padding: 7px 10px; border-radius: 4px;
+    background: #2a2d34; color: #dfe2e7; border: 1px solid #3a3d45;
+  }
+  #sidebar button.wide:hover:enabled { background: #343841; }
+  #sidebar button.wide:disabled {
+    background: #212329; color: #6b6f78; border-color: #2c2f36;
+  }
+  .filter {
+    background: #101114; border: 1px solid #303239; border-radius: 4px;
+    color: #ddd; padding: 4px 6px; font-size: 12px; font-family: inherit;
+    width: 100%; box-sizing: border-box;
+  }
+  .list { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+  #camList { overflow-y: auto; min-height: 0; }
+  .list.scroll {
+    flex: 1 1 auto; overflow-y: auto; min-height: 0;
+    /* Match the panel instead of the OS: the default bar is a bright slab
+       against this dark sidebar. Firefox uses the two-value form, Chromium
+       the ::-webkit- rules below; both end up the same colours. */
+    scrollbar-width: thin;
+    scrollbar-color: #3a3d45 transparent;
+    overscroll-behavior: contain;  /* don't scroll the page at the ends */
+  }
+  .list.scroll::-webkit-scrollbar { width: 8px; }
+  .list.scroll::-webkit-scrollbar-track { background: transparent; }
+  .list.scroll::-webkit-scrollbar-thumb {
+    background: #3a3d45; border-radius: 4px;
+    border: 2px solid #17181c;  /* inset look against the sidebar */
+  }
+  .list.scroll:hover::-webkit-scrollbar-thumb { background: #4a4e58; }
+  .list.scroll::-webkit-scrollbar-thumb:active { background: #5a5f6b; }
+  .item {
+    display: flex; align-items: center; gap: 7px; line-height: 1.5;
+    padding: 3px 6px; border-radius: 4px; cursor: pointer;
+    border: 1px solid transparent; white-space: nowrap; overflow: hidden;
+  }
+  .item:hover { background: #202228; }
+  .item.sel { background: #2b3442; border-color: #3f5772; }
+  .item .dot {
+    width: 8px; height: 8px; border-radius: 50%; flex: 0 0 8px;
+    background: #4a4d55;
+  }
+  .item .sub { margin-left: auto; color: #7b7f88; font-size: 11px; }
+  .item .sub.busy { color: #d08a4a; }  /* taken by someone else */
+  /* 親子の段で字下げした行（UI の要素。段は --depth）。 */
+  .item.depth { padding-left: calc(6px + var(--depth) * 14px); }
+  /* The section has a fixed height (--inspector-height) and clips overflow,
+     so the body and the inspector itself must stretch to fill it - only then
+     does the inspector's own scrollbar take over instead of the section
+     cutting a line in half. */
+  .sbSec[data-sec="inspector"] .secBody { flex: 1 1 auto; }
+  .inspector {
+    flex: 1 1 auto; overflow-y: auto; min-height: 38px;
+    font-size: 12px; color: #b8bcc4; background: #101114;
+    border: 1px solid #262930; border-radius: 4px; padding: 7px 8px;
+    line-height: 1.5;
+    scrollbar-width: thin;
+    scrollbar-color: #3a3d45 transparent;
+    overscroll-behavior: contain;
+  }
+  .inspector .k { color: #7b7f88; }
+
+  /* ---- モード切替（トグルスイッチ） ----------------------------------------
+     エディタ⇄シミュレートの 2 択。今どちらのモードかは操作の意味そのものが
+     変わる（ドラッグが「押す」か「置く」か）ので、常に見える映像ヘッダー
+     （#viewHead）に置く。ボタンは 1 個で、押すたびに反対のモードへ。
+     ::before のつまみが今のモードの側へ滑る（エディタ = 左・青、
+     シミュレート = 右・緑）。左右の幅は grid の 1fr で揃える（長い方の
+     ラベルに合わせる）。 */
+  #viewHead .modeSwitch {
+    position: relative; flex: 0 0 auto;
+    display: inline-grid; grid-template-columns: 1fr 1fr; align-items: center;
+    margin: 0; padding: 2px; font-size: 12px;
+    background: #1b1d22; color: #7b7f88;
+    border: 1px solid #3a3d45; border-radius: 999px; cursor: pointer;
+  }
+  #viewHead .modeSwitch:hover:enabled { background: #22252b; border-color: #4a4e58; }
+  #viewHead .modeSwitch:disabled { background: #1b1d22; opacity: .55; }
+  .modeSwitch::before {
+    content: ''; position: absolute; top: 2px; bottom: 2px; left: 2px;
+    width: calc(50% - 2px); box-sizing: border-box; border-radius: 999px;
+    background: #2f4a72; border: 1px solid #4a70ad;
+    transition: transform .18s ease, background .18s, border-color .18s;
+  }
+  .modeSwitch.sim::before {
+    transform: translateX(100%); background: #2c5b3a; border-color: #47935c;
+  }
+  .modeSwitch .msOpt {
+    position: relative; z-index: 1; padding: 4px 12px; text-align: center;
+    white-space: nowrap; transition: color .18s;
+  }
+  .modeSwitch:not(.sim) .msEdit { color: #eaf1fb; }
+  .modeSwitch.sim .msSim { color: #eafbee; }
+  .modeSwitch:hover:enabled .msOpt { color: #b8bcc4; }
+  .modeSwitch:hover:enabled:not(.sim) .msEdit,
+  .modeSwitch.sim:hover:enabled .msSim { color: #fff; }
+  @media (prefers-reduced-motion: reduce) {
+    .modeSwitch::before, .modeSwitch .msOpt { transition: none; }
+  }
+
+  /* ---- Editor タブ ------------------------------------------------------- */
+  .edStatus {
+    font-size: 11.5px; color: #a9b4c2; background: #101114;
+    border: 1px solid #262930; border-radius: 4px; padding: 5px 8px;
+    min-height: 1.4em; word-break: break-all;
+  }
+  .edRow {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 8px; font-size: 12px; color: #b8bcc4;
+  }
+  /* hidden 属性を display:flex に負けさせない（.sbSec[hidden] と同じ理由）。 */
+  .edRow[hidden] { display: none; }
+  /* 節の中で行をまとめて出し入れする入れ物（空気の欄など）。中の行の間隔を
+     節（.sbSec の gap）と揃える - ただの div だと間隔が 0 になって詰まる。 */
+  .edGroup { display: flex; flex-direction: column; gap: 6px; }
+  .edGroup[hidden] { display: none; }
+  .edRow > .nowrap { white-space: nowrap; }
+  .edRow.btnRow { justify-content: stretch; }
+  .edRow.btnRow button { flex: 1 1 0; min-width: 0; }
+  .edRow button, #paneEditor .sbSec > button {
+    margin: 0; padding: 5px 8px; font-size: 11.5px;
+    background: #2a2d34; color: #dfe2e7; border: 1px solid #3a3d45;
+    border-radius: 4px;
+  }
+  .edRow button:hover:enabled,
+  #paneEditor .sbSec > button:hover:enabled { background: #343841; }
+  #paneEditor button.danger { border-color: #6b3535; color: #e7b4b4; }
+  #paneEditor button.danger:hover:enabled { background: #4a2a2a; }
+  /* 選ばれているギズモモード / 座標系。押しっぱなしのトグルに見せる。 */
+  #paneEditor button.on {
+    background: #2f4a72; border-color: #4a70ad; color: #eaf1fb;
+  }
+  #paneEditor button.on:hover:enabled { background: #375791; }
+  .edLabel {
+    font-size: 10px; letter-spacing: .06em; text-transform: uppercase;
+    color: #7b7f88; margin-top: 2px;
+  }
+  /* ギズモの刻み値など、ラベル無しで 3 つ並べる欄。 */
+  .edGrid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px; }
+  /* Unity の Transform 相当: 行ラベル + X/Y/Z のタグ付きフィールド。
+     タグは input の左に貼り付く（角丸を分け合う）。 */
+  .trRow {
+    display: grid; grid-template-columns: 48px repeat(3, 1fr);
+    gap: 4px; align-items: center; font-size: 12px; color: #b8bcc4;
+  }
+  /* 一番長いラベル「スケール」(4文字) が折り返さない幅と字の大きさ。 */
+  .trName { font-size: 11px; white-space: nowrap; }
+  .trCell { display: flex; min-width: 0; }
+  .trCell .axis {
+    flex: 0 0 auto; display: flex; align-items: center; padding: 0 4px;
+    font-size: 9px; font-weight: 700; color: #f2f4f8;
+    border-radius: 4px 0 0 4px; user-select: none;
+  }
+  .axis.axX { background: #8f3a3d; }
+  .axis.axY { background: #3f7a37; }
+  .axis.axZ { background: #33599b; }
+  .trCell .num { border-radius: 0 4px 4px 0; border-left: 0; padding: 3px 4px; }
+  .trCell .num:disabled, .edRow .num:disabled, .edRow .txt:disabled,
+  .edRow .col:disabled { opacity: .45; }
+  .num, .txt {
+    background: #212329; color: #dfe2e7; border: 1px solid #3a3d45;
+    border-radius: 4px; font-size: 11.5px; padding: 3px 5px;
+    min-width: 0; width: 100%; box-sizing: border-box;
+    font-family: ui-monospace, Consolas, monospace;
+  }
+  .edRow .num, .edRow .txt { max-width: 55%; }
+  .col {
+    width: 42px; height: 22px; padding: 0; border: 1px solid #3a3d45;
+    border-radius: 4px; background: #212329;
+  }
+  .edHint { font-size: 11px; color: #7b7f88; line-height: 1.5; }
+  /* UI の Inspector（ui-inspector.js）: 値の欄・既定値（薄く）・色の見本・不正な値。 */
+  .uiRow .uiVal { text-align: right; word-break: break-all; color: #dfe2e7; }
+  .uiRow .uiVal.uiDefault { color: #7b7f88; }
+  .uiSwatch {
+    display: inline-block; width: 10px; height: 10px; margin-right: 4px;
+    border: 1px solid #3a3d45; border-radius: 2px; vertical-align: -1px;
+  }
+  .uiBad { color: #ffb38a; }
+  /* 編集できる欄（ui-inspector.js）: 欄と ↺ を右に寄せ、数値の組は成分の数（--n）で並べる。
+     書いていない性質の行は欄ごと薄くする。 */
+  .uiRow .uiEdit {
+    display: flex; align-items: center; gap: 4px; justify-content: flex-end;
+    flex: 1 1 auto; min-width: 0; max-width: 70%;
+  }
+  .uiRow .uiEdit > .num, .uiRow .uiEdit > .txt { max-width: none; }
+  .uiRow .uiEdit textarea.txt { resize: vertical; font-family: inherit; }
+  .uiVec { display: grid; grid-template-columns: repeat(var(--n), 1fr); gap: 3px; width: 100%; }
+  .uiVec .axis { background: #3a3d45; }
+  .uiColor { display: flex; gap: 4px; align-items: center; }
+  .uiColor .num { width: 54px; }
+  .uiRow.uiDefault .uiEdit input, .uiRow.uiDefault .uiEdit select,
+  .uiRow.uiDefault .uiEdit textarea { opacity: .55; }
+  .uiRow .uiReset { padding: 2px 5px; }
+  .txt.uiBad { color: #ffb38a; border-color: #6b4a35; }
+  /* テレインの欄。Missing のときだけ disabled（中の入力とボタンがまとめて無効）。
+     薄くするのは部品ごとの :disabled の見た目（入力 .45・button:disabled）に
+     任せる（fieldset にも opacity を掛けると重なって一部だけ極端に薄くなる）。
+     色は #perf .warn と同じ（.edHint.warn はそちらの規則に並べてある）。 */
+  #edTerrainFields { border:0; padding:0; margin:0; min-width:0; }
+  /* スポットの円錐（内/外）は 1 行に 2 欄。edRow .num の 55% 制限とは別枠。 */
+  .edRow .coneNum { max-width: 26%; }
+  /* テレインの塗り分けの層: 層ごとに 3 行（層 N = テクスチャ / タイル、法線 =
+     パス / 強さ、マスク = パス / 粗さ / 金属）。行の見出し・パス・数・数の 4 列を
+     全行でそろえ、数の欄が縦に並ぶ（数が 1 つの行は最後の列が空く）。散布物の
+     原型の行（原型 N = モデル / 倍率、幹 = 当たり判定 / 半径 / 高さ）も同じ作り
+     （terrain-rows.js の buildIndexedRows）。 */
+  .layerGroup { display: flex; flex-direction: column; gap: 3px; margin-bottom: 6px; }
+  .edRow.layerRow {
+    display: grid; grid-template-columns: 40px 1fr 54px 54px; gap: 4px;
+  }
+  .edRow.layerRow > span { font-size: 11px; white-space: nowrap; }
+  /* 散布物の原型の「幹」の行のチェック（横の文字ごと 1 つの label）。パスの列に入る。 */
+  .edRow .layerCheck { font-size: 11px; white-space: nowrap; }
+  .edRow .layerPath, .edRow .layerNum { max-width: none; }
+  .edRow .layerNum { padding: 3px 4px; }
+  /* マスクのある層は粗さ・金属の数字を使わない（マスクが勝つ）。打てるが薄く。 */
+  .edRow.layerRow.masked .layerNum { opacity: .45; }
+  /* テレインの自動塗りの行: 有効のチェック + 層の名前 と、傾き・高さの下〜上の 4 欄。 */
+  .autoRow {
+    display: grid; grid-template-columns: 56px repeat(4, 1fr);
+    gap: 4px; align-items: center; font-size: 11px; color: #b8bcc4;
+  }
+  .autoRow label { white-space: nowrap; }
+  .autoRow .num { padding: 3px 4px; }
+  /* Missing（fieldset ごと無効）と、チェックを外した層の行（.off = 自動塗りで
+     使わない。欄は打てる）は同じ薄さ。 */
+  .autoRow .num:disabled, .autoRow.off .num { opacity: .45; }
+  /* エディタ選択（ライト / カメラ）。視聴中 (.sel) とは別の印。 */
+  .item.edsel { outline: 1px solid #4a70ad; background: #232b3a; }
+  /* カメラ行の ✎（エディタ選択）と 🗑（選択中のみ）。行クリック（ページ
+     移動）とは別の的。 */
+  .item .camEdit {
+    margin-left: 4px; padding: 0 5px; border-radius: 3px;
+    color: #8b8f99; cursor: pointer;
+  }
+  .item .camEdit:hover { background: #2f3542; color: #dfe2e7; }
+  /* プレビューの目アイコン（SVG）。行の高さの中で中央に座らせる。 */
+  .item .camEdit.eye { display: inline-flex; align-items: center; }
+  .item .camEdit.eye svg { display: block; }
+  .eyeBtn svg { vertical-align: -2px; }
+  .item .camEdit.on { color: #9fc1f2; }
+  .item .camEdit.del:hover { background: #4a2a2a; color: #e7b4b4; }
+  /* セクション見出しの小さな操作ボタン（Cameras の ＋/－）。 */
+  .secBtns { display: flex; gap: 4px; }
+  .secBtns[hidden] { display: none; }
+  .secBtns button {
+    margin: 0; padding: 0 8px; font-size: 12px; line-height: 1.6;
+    background: #2a2d34; color: #dfe2e7; border: 1px solid #3a3d45;
+    border-radius: 4px;
+  }
+  .secBtns button:hover:enabled { background: #343841; }
+  .secBtns button:disabled { opacity: .4; }
+  .jointList { max-height: 140px; }
+  .jointItem {
+    display: flex; align-items: center; gap: 6px; font-size: 11.5px;
+    padding: 4px 6px; border-radius: 3px; color: #c3c8d0;
+  }
+  .jointItem:hover { background: #21242b; }
+  .jointItem .dot {
+    width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto;
+  }
+  .jointItem .x {
+    margin-left: auto; color: #8b8f99; cursor: pointer; padding: 0 4px;
+  }
+  .jointItem .x:hover { color: #e7b4b4; }
+  .jointItem small { color: #9aa3ad; }
+  .jointItem .warn { color: #ff8a8a; }
+  .jointItem .val { color: #9fd3a0; font-weight: normal; }
+
+  /* ---- 下部アセットパネル（Unity の Project ビュー相当）------------------ */
+  /* 背景・境界・見出しはサイドバーと同じ見た目。高さは textarea と同じ
+     「右下のつまみ」で変える（resize:vertical、つまみはブラウザが描く）。 */
+  #assets {
+    margin-top: 6px; background: #17181c; border: 1px solid #303239;
+    border-radius: 8px; padding: 6px 10px 8px;
+    display: flex; flex-direction: column;
+  }
+  #assets[hidden] { display: none; }
+  /* クリックでアクティブ（= ホイールを一覧が受ける状態。app.js が
+     クラスを付け外しする）。枠色で示す。非アクティブの間は一覧を
+     overflow:hidden にして、ホイールをブラウザ自身にページへ流させる
+     （ユーザーがスクロールできない要素はホイールの相手にならない）。
+     JS でページを動かすとブラウザのなめらかスクロールが効かないので、
+     ここは CSS だけで済ませる。scrollbar-gutter で幅を確保しておき、
+     アクティブにした瞬間にタイルが横へずれないようにする。 */
+  #assets.active { border-color: #4a70ad; }
+  /* ファイルを運んでいる間（アセットの取込のドロップ先）。 */
+  #assets.dropping { border-color: #5fb37a; box-shadow: 0 0 0 2px #5fb37a55 inset; }
+  #assets.active .asList, #assets.active .asTree {
+    overflow-y: auto; scrollbar-color: #4a70ad transparent;
+    /* 一覧の端に着いてもページへ流さない（アクティブ中は一覧がホイールを
+       独占する）。非アクティブ中に付けてはいけない: overflow:hidden も
+       仕様上スクロールコンテナなので、contain があるとホイールがそこで
+       止まり、ページも一覧も動かなくなる（Chrome / Edge / Firefox の実機で
+       起きる。ヘッドレスでは再現しない）。 */
+    overscroll-behavior: contain;
+  }
+  /* 見出しはサイドバーのセクション見出しと同じ体裁（キャレット付き、
+     クリックで折りたたみ）。 */
+  .asHead {
+    display: flex; justify-content: space-between; align-items: baseline;
+    font-size: 10px; letter-spacing: .09em; text-transform: uppercase;
+    color: #8b8f99; border-bottom: 1px solid #303239; padding-bottom: 4px;
+    cursor: pointer; user-select: none;
+  }
+  .asHead:hover { color: #b8bcc4; }
+  #assets.collapsed .asList { display: none; }
+  #assets.collapsed .asBar { display: none; }
+  #assets.collapsed .caret { transform: rotate(0deg); }
+  /* アセットの取込・整理・検索・表示切替 */
+  .asBar {
+    display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+    padding: 7px 2px 0; font-size: 11.5px; color: #8b8f99;
+  }
+  .asBar .asGroup { display: flex; align-items: center; gap: 6px; }
+  #asSearch { flex:1 1 116px; min-width:95px; color-scheme:dark; }
+  .asBar button[aria-pressed=true] { background:#233851; color:#d0e5ff; border-color:#507aa9; }
+  .asBar #asFavorite[aria-pressed=true] { background:#443820; color:#ffdb87; border-color:#83652b; }
+  .asBar button:disabled { opacity:.5; cursor:default; }
+  #asSize { width:72px; accent-color:#7ba7e7; margin:0; }
+  #sceneActions:not([hidden]) { display:flex; gap:4px; flex:none; }
+  #sceneActions button { flex:1 0 auto; padding:6px 3px; font-size:12px; white-space:nowrap; }
+  #sceneActions button span { margin-right:3px; }
+  @container sidebar (max-width: 214px) {
+    #sceneActions button span { display:none; }
+    #sceneActions button { font-size:11px; padding-inline:1px; }
+  }
+  .asBar button { padding:4px 7px; font-size:11.5px; min-height:26px; }
+  .asBar #asFavorite { min-width:88px; }
+  .asBar button, #sceneActions button {
+    margin: 0;
+    background: #2a2d34; color: #dfe2e7; border: 1px solid #3a3d45;
+    border-radius: 4px;
+  }
+  .asBar button:hover:enabled, #sceneActions button:hover:enabled { background: #343841; }
+  .asBar button.danger { border-color: #6b3535; color: #e7b4b4; }
+  .asBar button.danger:hover:enabled { background: #4a2a2a; }
+  /* タイルは折り返して並べ、入りきらなければ縦スクロール。resize は
+     overflow が visible 以外の要素で効き、ドラッグ結果はブラウザが
+     inline style に書く（app.js が ResizeObserver で拾って記憶する）。
+     overscroll-behavior: contain は「一覧の端でページへ流さない」ため
+     だが、一覧が溢れていなくてもホイールを食う（載せただけでページが
+     スクロールできなくなる）。そこで普段は overflow:hidden にしておき、
+     クリックでアクティブになった間だけ auto に切り替える（上の
+     #assets.active .asList）。hidden でも resize のつまみは効く。 */
+  .asList {
+    /* 保存・復元する高さ（getBoundingClientRect）は余白込み。 */
+    box-sizing: border-box;
+    height: 240px; min-height: 56px; max-height: 60vh;
+    resize: vertical;
+    display: flex; flex-wrap: wrap; gap: 8px; align-content: flex-start;
+    overflow-y: hidden; scrollbar-gutter: stable; padding: 8px 2px 2px;
+    /* 横には流さない（タイルは折り返す。はみ出しが出ても横スクロールにしない）。 */
+    overflow-x: hidden;
+    scrollbar-width: thin; scrollbar-color: #3a3d45 transparent;
+    /* overscroll-behavior はここに書かない（上の #assets.active .asList）。 */
+  }
+  .asItem {
+    flex: 0 0 auto; width:var(--tile-width,78px); max-width:calc(100% - 10px);
+    padding: 8px 4px 6px; text-align: center;
+    background: #1c1e24; border: 1px solid #2a2d34; border-radius: 6px;
+    cursor: pointer; user-select: none;
+  }
+  .asItem:hover { background: #23262e; border-color: #3a3d45; }
+  /* 保存先の色は選択中も残し、選択状態は枠で示す。 */
+  .asItem[data-scope="local"] { background: #192923; border-color: #30483e; --scope-color: #8cd5ad; }
+  .asItem[data-scope="global"] { background: #1b2534; border-color: #334660; --scope-color: #98beef; }
+  .asItem .asScope { display: block; margin-top: 2px; font-size: 10px; color: var(--scope-color); }
+  .asItem[data-scope]:hover { border-color: var(--scope-color); }
+  .asItem.sel { border-color: #4a70ad; }
+  .asItem.sel:not([data-scope]) { background: #232b3a; }
+  /* シングルクリックで選んだタイル（操作はダブルクリック）。 */
+  .asItem.pick { border-color: #7aa7ef; box-shadow: inset 0 0 0 1px #7aa7ef; }
+  .asItem .ico { font-size:calc(var(--tile-width,78px) * .31); line-height:1.35; display:block; }
+  .asItem .asPath { display:block; font-size:10px; color:#a6b6cc; white-space:nowrap;
+    text-overflow:ellipsis; overflow:hidden; }
+  .asList.asRows { gap:4px; }
+  .asRows .asItem { display:flex; align-items:center; gap:8px; text-align:left;
+    box-sizing:border-box; padding:4px 7px; width:100%; max-width:100%; }
+  .asRows .asItem .ico { flex:none; width:24px; font-size:16px; }
+  .asRows .asItem .name { flex:1; margin:0; min-width:0; font-size:12px; }
+  .asRows .asItem .asPath { max-width:30%; }
+  .asRows .asItem .kind, .asRows .asItem .asScope { margin:0; color:#adbbce; font-size:10px; }
+  .asRows .asItem .asScope { color:var(--scope-color); }
+  #assetList { container-type:inline-size; }
+  @container (max-width: 260px) {
+    .asRows .asItem { flex-wrap:wrap; gap:2px 6px; }
+    .asRows .asItem .name { flex-basis:calc(100% - 32px); }
+    .asRows .asItem .asPath { max-width:100%; }
+  }
+  .asItem .name {
+    display: block; font-size: 11px; color: #c3c8d0; margin-top: 2px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .asItem .kind { display: block; font-size: 9.5px; color: #7b7f88; }
+  /* 共通イベント（イベントライブラリ）の印と、まだシーンに無いライブラリの
+     タイル（薄く出す。クリックで読み込む）。 */
+  .asItem .ico { position: relative; }
+  .asItem .asBadge {
+    position: absolute; right: 12px; bottom: -2px; font-size: 11px; line-height: 1;
+  }
+  .asItem.lib { opacity: 0.8; border-style: dashed; }
+  .asItem.lib:hover { opacity: 1; }
+  /* 区分の見出し（🧱 作成 / 📍 ローカル / 🌐 グローバル）。タイルの折り返しの
+     中で 1 行を丸ごと使う。色の帯で区分を見分ける。 */
+  .asSec {
+    /* 幅 100% に padding と帯を含める（content-box のままだと 15px はみ出して
+       一覧が横にスクロールできてしまう）。 */
+    flex: 0 0 100%; box-sizing: border-box; min-width: 0; display: flex; align-items: baseline; gap: 8px;
+    margin: 6px 0 0; padding: 3px 6px; font-size: 11px; color: #9aa0aa;
+    border-left: 3px solid #4a4e58; background: rgba(255,255,255,.03); border-radius: 3px;
+  }
+  .asSec:first-child { margin-top: 0; }
+  .asSec b { color: #dfe2e7; font-weight: 600; white-space: nowrap; }
+  .asSec span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .asSec.local { border-left-color: #47935c; }
+  .asSec.global { border-left-color: #4a70ad; }
+  .asEmpty { flex: 0 0 100%; box-sizing: border-box; font-size: 11px; color: #6b6f78; padding: 2px 8px; }
+  /* テレインのタイルの名前の変更（.name と差し替える input）。 */
+  .asItem .asRename {
+    display: block; width: 100%; box-sizing: border-box; margin-top: 2px;
+    padding: 1px 3px; font-size: 11px; text-align: center;
+    background: #14161a; color: #dfe2e7; border: 1px solid #4a70ad;
+    border-radius: 3px;
+  }
+  .asHead #asStatus { min-width:0; max-width:75%; letter-spacing:normal; text-transform:none; }
+
+  /* ---- ノードエディタ（Node-RED 風のイベント設計）------------------------ */
+  /* 画面中央の大きなウィンドウ（各辺 90%、.ndWin）。外側の全画面レイヤ
+     （.ndBack、position:fixed = ビューポート基準。#stage の子のままなので
+     フルスクリーン中はその画面基準）が後ろの映像とパネルを backdrop-filter
+     でぼかし、クリックで閉じる。サイドバー (z:40) より上。グラフの実体は
+     サーバーで、ここは見た目だけ。 */
+  #nodeEd {
+    position: fixed; inset: 0; z-index: 60;
+    display: flex; align-items: center; justify-content: center;
+  }
+  #nodeEd[hidden] { display: none; }
+  #nodeEd:not(.preview) #ndSource,
+  #nodeEd.preview :is(#ndAssetSel, #ndTextBtn, .ndHeadHint, .ndHint, .ndDel, .ndNode button, .wireHit) { display: none; }
+  #nodeEd.preview :is(.ndTitleRow, .ndPort) { cursor: default; }
+  #nodeEd.preview .ndNode :is(input, select, textarea) { pointer-events: none; }
+  .ndBack {
+    position: absolute; inset: 0;
+    /* ぼかしの効かないブラウザ向けの下地: 濃いめに沈めて主役を渡す。 */
+    background: rgba(13,15,19,.6);
+  }
+  .ndWin {
+    position: relative; width: 90%; height: 90%;
+    display: flex; flex-direction: column; overflow: hidden;
+    background: rgba(21,23,28,.97);
+    border: 1px solid #3a3d45; border-radius: 12px;
+    box-shadow: 0 18px 60px rgba(0,0,0,.55);
+  }
+  @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .ndBack {
+      background: rgba(13,15,19,.3);
+      -webkit-backdrop-filter: blur(10px);
+      backdrop-filter: blur(10px);
+    }
+    /* ぼけた背景がうっすら透けるくらいの下地。 */
+    .ndWin { background: rgba(21,23,28,.9); }
+  }
+  /* シーン XML エディタ。ノードエディタと同じモーダルの流儀（#nodeEd の
+     配置 CSS と .ndBack / .ndWin を共有）。中身はテキストエリア 1 枚。 */
+  #xmlEd {
+    position: fixed; inset: 0; z-index: 60;
+    display: flex; align-items: center; justify-content: center;
+  }
+  #xmlEd[hidden] { display: none; }
+  /* UI の中身を開いたときに隠すもの（⧉ と、シーン用の説明）。 */
+  #xmlEd [hidden] { display: none; }
+  #xmlEd, #xmlEd * { cursor: auto; }
+  #xmlEd button, #xmlEd .ndBack { cursor: pointer; }
+  #xmText {
+    flex: 1; width: 100%; resize: none; border: 0; outline: none;
+    padding: 10px 12px; box-sizing: border-box;
+    background: #101216; color: #cdd3dd;
+    font: 12px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace;
+    white-space: pre; tab-size: 2;
+  }
+  .xmStatus {
+    margin-left: auto; font-size: 11px; color: #9aa3b2;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    max-width: 40%;
+  }
+
+  /* ステージは OS カーソルを消して自前の矢印を描くが（#stage * の
+     cursor:none）、ノードエディタは普通のフォーム操作なので OS カーソルに
+     戻す。app.js 側もこの上ではソフトウェアカーソルを出さない。 */
+  #nodeEd, #nodeEd * { cursor: auto; }
+  #nodeEd button, .ndDel, .ndItem .x, #ndWires path.wireHit,
+  .ndBack { cursor: pointer; }
+  #nodeEd .ndTitleRow { cursor: grab; }
+  #nodeEd .ndPort { cursor: crosshair; }
+  .ndHead {
+    display: flex; align-items: center; gap: 8px; padding: 6px 10px;
+    flex: 0 0 auto; flex-wrap: wrap;
+    /* ウィンドウの下地より一段濃く（ぼかしは .ndBack が掛けている）。 */
+    background: rgba(23,24,28,.6); border-bottom: 1px solid #303239;
+  }
+  .ndTitle { font-size: 12px; font-weight: 600; color: #c9ced6; }
+  .ndPalette { display: flex; gap: 3px; flex-wrap: wrap; margin-left: auto;
+               align-items: center; }
+  .ndPalette button, #ndClose {
+    margin: 0; padding: 3px 8px; font-size: 11px;
+    background: #2a2d34; color: #dfe2e7; border: 1px solid #3a3d45;
+    border-radius: 4px;
+  }
+  .ndPalette button:hover:enabled, #ndClose:hover:enabled { background: #343841; }
+  /* 動かせない（番号も文脈も無い）ノードの印（UI のノード = ui.js の uiNodeBody）。 */
+  .ndUnset { font-size: 10.5px; color: #e0a050; line-height: 1.4; }
+  .ndHint {
+    flex: 0 0 auto; font-size: 10.5px; color: #7b7f88; line-height: 1.5;
+    padding: 4px 8px; border-top: 1px solid #262930;
+  }
+  .ndHint.ndTextNote { color: #d8b36a; }
+  /* 数式エディタの検査の結果（web/control.js の renderFormulaDiag）。 */
+  .fxDiag { flex: 0 0 auto; max-height: 9em; overflow: auto; font-size: 11px;
+            border-top: 1px solid #262930; }
+  .fxDiagRow { padding: 2px 8px; cursor: pointer; white-space: pre-wrap; }
+  .fxDiagRow:hover { background: #22252c; }
+  .fxDiagRow.err { color: #ff8a8a; }
+  .fxDiagRow.warn { color: #d8b36a; }
+  .fxDiagRow.okay { color: #7fd08c; cursor: default; }
+  /* 計算式の階層（関数の呼び出しを箱にまとめる。web/formulaview.js）。 */
+  .fvCrumbs {
+    flex: 0 0 auto; font-size: 12px; color: #c9ccd3; padding: 5px 10px;
+    border-bottom: 1px solid #262930; background: #1b1d22;
+  }
+  .fvCrumb { cursor: pointer; color: #8fc1ff; }
+  .fvCrumb:hover { text-decoration: underline; }
+  .fvCrumb small { color: #7b7f88; margin-left: 2px; }
+  .fvHint { color: #7b7f88; margin-left: 14px; font-size: 10.5px; }
+  .ndNode.fvBox { border-color: #5a7fbf; background: #1f2633; }
+  .ndNode.fvBox.lib { border-color: #4f8a6a; background: #1d2a24; }
+  .ndNode.fvBox.mod { border-color: #a08a4f; background: #2a2618; }
+  .ndNode.fvBox.sec { border-color: #7a86a8; background: #232733; border-width: 2px; }
+  .ndNode.fvBox .ndTitleRow { cursor: grab; }
+  /* ノードと箱の下に出すコメント（1 行。全文はマウスを載せると出る） */
+  .fNote { height: 20px; line-height: 17px; padding: 0 7px 3px; box-sizing: border-box; font-size: 10.5px;
+           color: #a9c49a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ndName small { font-weight: 400; color: #8b8f99; }
+  .fvLine { margin-left: auto; font-size: 10px; color: #8a90a0; padding-left: 6px; }
+  /* 計算式のノードの今の値（シミュレート中。app.js の fUpdateValues） */
+  .fVal { flex: 0 0 auto; margin-left: auto; padding: 0 5px; border-radius: 6px; background: #17323a; color: #9fe6d4;
+          font: 11px ui-monospace, Consolas, monospace; white-space: nowrap; max-width: 110px;
+          overflow: hidden; text-overflow: ellipsis; }
+  .fVal + .fvLine, .fVal + .ndDel { margin-left: 4px; }
+  .ndBody.fvOpen { cursor: pointer; color: #8fc1ff; font-size: 11px; }
+  .ndBody.fvOpen:hover { text-decoration: underline; }
+  .ndNode.fvPin { border-color: #8a6fbf; background: #241f2e; }
+  .ndNode.fvPin.out { border-color: #bf8a5a; background: #2e241c; }
+  .ndBody.fvSrc { font-size: 10.5px; color: #9aa0ab; white-space: nowrap; overflow: hidden;
+                  text-overflow: ellipsis; }
+  .ndNode.fvShared { opacity: 0.75; border-style: dashed; }
+  /* キャンバス。スクロール領域の広さは #ndNodes / #ndWires の固定サイズが
+     決める（作業机。足りなければ数字を増やすだけ）。 */
+  /* スクロールバーは無い（移動と拡縮は app.js の ndApplyView が #ndZoom の transform で）。
+     ドットの下地はここに描き、大きさと位置を拡縮・移動に合わせる（中身の外でも作業面が続く）。 */
+  #ndCanvas {
+    flex: 1 1 auto; position: relative; overflow: hidden;
+    overscroll-behavior: contain; touch-action: none;
+    background-image: radial-gradient(circle, rgba(154,164,181,.22) 1px, transparent 1px);
+    background-size: 22px 22px;
+  }
+  #ndZoom {
+    position: absolute; left: 0; top: 0; width: 2000px; height: 1400px;
+    transform-origin: 0 0;
+  }
+  #ndCanvas.panning, #ndCanvas.panning * { cursor: grabbing !important; }
+  /* 見出しの倍率（クリックで 100%）。並びは .ndPalette の右、✕ の左。 */
+  .ndZoomBtn {
+    margin: 0; padding: 3px 8px; min-width: 52px;
+    font: 11px ui-monospace, Consolas, monospace;
+    background: #2a2d34; color: #b8bcc4; border: 1px solid #3a3d45; border-radius: 4px;
+  }
+  .ndZoomBtn:hover { background: #343841; }
+  #ndNodes { position: relative; width: 2000px; height: 1400px; }
+  /* 線はノードの下のレイヤ。線そのものには当たりを付けず、太い透明の
+     .wireHit だけがクリック（切断）を受ける。 */
+  #ndWires {
+    position: absolute; left: 0; top: 0; width: 2000px; height: 1400px;
+    z-index: 1; pointer-events: none; overflow: visible;
+  }
+  #ndWires path.wire { fill: none; stroke: #9aa4b5; stroke-width: 2; }
+  #ndWires path.wire.drag { stroke: #d0913f; stroke-dasharray: 6 4; }
+  #ndWires path.wireHit {
+    fill: none; stroke: transparent; stroke-width: 12;
+    pointer-events: stroke; cursor: pointer;
+  }
+  #ndWires path.wireHit:hover { stroke: rgba(231,180,180,.28); }
+  .ndNode {
+    position: absolute; width: 168px; box-sizing: border-box; z-index: 2;
+    background: #23252c; border: 1px solid #3a3d45; border-left-width: 3px;
+    border-radius: 7px; font-size: 11px; color: #c3c8d0; user-select: none;
+  }
+  /* トリガーは橙、アクションは青。ポートの色（＝繋がる向き）と揃える。 */
+  .ndNode.trig { border-left-color: #d0913f; }
+  .ndNode.act { border-left-color: #4a70ad; }
+  /* 計算式のノードは緑。入力ポート（左）は緑、出力ポート（右）は紫で、
+     ポートは行ごとに並ぶ（座標は app.js の FPORT_Y0 / FPORT_DY と揃える）。 */
+  .ndNode.fml { border-left-color: #4aad70; }
+  .ndNode.fml.io { border-left-color: #d0c33f; }
+  .ndNode.fml.var { border-left-color: #3fb8c8; }
+  .ndPorts { display: flex; flex-direction: column; padding: 4px 9px 2px; }
+  .ndPortRow { display: flex; justify-content: space-between; height: 18px;
+               line-height: 18px; font-size: 10.5px; color: #aeb4bf; }
+  .ndPortRow .pr { color: #c9b6ea; }
+  .ndPort.fin { left: -8px; background: #4aad70; }
+  .ndPort.fout { right: -8px; background: #8f6ad0; }
+  .ndRow .txt { flex: 1 1 auto; min-width: 0; font-size: 11px; padding: 2px 4px; }
+  .ndRow .num.short { max-width: 52px; }
+  .ndTitleRow {
+    display: flex; align-items: center; gap: 5px; padding: 5px 7px;
+    border-bottom: 1px solid #2c2f36; cursor: grab; touch-action: none;
+  }
+  .ndTitleRow:active { cursor: grabbing; }
+  .ndName { font-weight: 600; color: #dfe2e7; flex: 1 1 auto;
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ndFire { font-size: 10px; color: #f2d933; flex: 0 0 auto; }
+  .ndDel { color: #8b8f99; cursor: pointer; padding: 0 2px; flex: 0 0 auto; }
+  .ndDel:hover { color: #e7b4b4; }
+  .ndBody { display: flex; flex-direction: column; gap: 4px; padding: 6px 7px; }
+  .ndRow { display: flex; align-items: center; gap: 5px;
+           justify-content: space-between; }
+  .ndRow > span:first-child { flex: 0 0 auto; color: #8b8f99; font-size: 10.5px; }
+  /* .strSel の max-width:55% はサイドバー用。ノード内では幅いっぱいに。 */
+  .ndRow .strSel { flex: 1 1 auto; min-width: 0; max-width: none;
+                   padding: 2px 4px; font-size: 11px; }
+  .ndRow .num { max-width: 76px; }
+  .ndRow .col { width: 38px; height: 20px; flex: 0 0 auto; }
+  .ndVec { display: flex; gap: 3px; flex: 1 1 auto; min-width: 0; }
+  .ndVec .num { min-width: 0; flex: 1 1 0; max-width: none; }
+  .ndPort {
+    position: absolute; top: 10px; width: 13px; height: 13px;
+    border-radius: 50%; border: 2px solid #17181c; box-sizing: border-box;
+    cursor: crosshair; z-index: 3; touch-action: none;
+  }
+  .ndPort.out { right: -8px; background: #d0913f; }
+  .ndPort.in { left: -8px; background: #4a70ad; }
+  .ndPort:hover { transform: scale(1.3); }
+  .ndEmpty { position: absolute; left: 24px; top: 24px; font-size: 12px;
+             color: #7b7f88; max-width: 40ch; line-height: 1.6; }
+  /* Inspector のイベント節（選択中の対象が関わるノードの一覧）。 */
+  .ndList { display: flex; flex-direction: column; gap: 2px; }
+  .ndItem {
+    display: flex; align-items: center; gap: 6px; font-size: 11.5px;
+    padding: 3px 6px; border-radius: 3px; color: #c3c8d0;
+    background: #101114; border: 1px solid #262930;
+  }
+  .ndItem .sub { margin-left: auto; color: #7b7f88; font-size: 10.5px; }
+  .ndItem .x { color: #8b8f99; cursor: pointer; padding: 0 4px; }
+  .ndItem .x:hover { color: #e7b4b4; }
+  /* 行の名前はクリックでノードエディタが開く（付いているアセットの中身を
+     見に行く導線）。リンクに見せるが色は控えめに。 */
+  .ndItem .link { cursor: pointer; }
+  .ndItem .link:hover { color: #e8e8e8; text-decoration: underline; }
+  /* ノードエディタ見出しのアセット選択。パレット（右寄せ）に押し出されない
+     ように、見出しのすぐ隣で幅を確保する。 */
+  .ndHead .strSel { max-width: 190px; flex: 0 1 auto; }
+  .ndHead > button {
+    margin: 0; padding: 3px 8px; font-size: 11px;
+    background: #2a2d34; color: #dfe2e7; border: 1px solid #3a3d45;
+    border-radius: 4px; cursor: pointer;
+  }
+  .ndHead > button:hover:enabled { background: #343841; }
+  .ndHead > button.danger { color: #e7b4b4; }
+
+  /* ---- 右クリックメニュー ------------------------------------------------
+     ノードの追加やイベントの作成 / 付ける の入口。押した場所に出したいので
+     body 直下に position:fixed で置き、はみ出さない位置は JS が測って決める。
+     モーダル（z:60）より上に出す - ノードエディタの上でも使うため。 */
+  #ctxMenu {
+    position: fixed; z-index: 80; min-width: 190px; padding: 4px;
+    /* 計算式のノード一覧は長いので、画面に入り切らない分はスクロール */
+    max-height: calc(100vh - 12px); overflow-y: auto;
+    background: #1b1d22; border: 1px solid #3a3d45; border-radius: 6px;
+    box-shadow: 0 8px 28px rgba(0,0,0,.55); font-size: 12px; color: #dfe2e7;
+    user-select: none;
+  }
+  /* #stage の中（フルスクリーン中の置き場所）に出ても、ここだけは
+     ソフトウェアカーソルではなく普通のポインタにする。 */
+  #ctxMenu, #ctxMenu * { cursor: pointer; }
+  #ctxMenu .ctxHead, #ctxMenu .ctxSep, #ctxMenu .ctxItem.off { cursor: default; }
+  #ctxMenu .ctxHead {
+    font-size: 10px; letter-spacing: .09em; text-transform: uppercase;
+    color: #8b8f99; padding: 5px 8px 3px;
+  }
+  #ctxMenu .ctxSep { height: 1px; background: #303239; margin: 4px 2px; }
+  #ctxMenu .ctxItem {
+    display: flex; align-items: center; gap: 10px; justify-content: space-between;
+    padding: 5px 8px; border-radius: 4px; cursor: pointer; white-space: nowrap;
+  }
+  #ctxMenu .ctxItem:hover { background: #2a2d34; }
+  #ctxMenu .ctxItem .hint { color: #7b7f88; font-size: 10.5px; }
+  #ctxMenu .ctxItem.danger { color: #e7b4b4; }
+  #ctxMenu .ctxItem.off { opacity: .4; cursor: default; }
+  #ctxMenu .ctxItem.off:hover { background: transparent; }
+  /* ノードエディタ見出しの「右クリックで追加」の案内（旧パレットの跡地）。 */
+  .ndHeadHint { font-size: 10.5px; color: #7b7f88; }
+
+  /* ---- カメラのプレビュー窓（?popup=1）------------------------------------
+     Inspector の 👁 が開くページ。映像だけを見るための窓なので、編集の道具
+     （サイドバー・アセットパネル・モード切替・☰）は出さない。 */
+  body.popup #sidebar,
+  body.popup #sbResize,
+  body.popup #assets,
+  body.popup #vhSidebar,
+  body.popup #vhAudio,
+  body.popup #viewHead .modeSwitch { display: none; }
+  body.popup #main { padding: 6px 8px 10px; }
+
+  /* Phones and narrow windows: the video gets the whole width and the sidebar
+     slides over it when opened, instead of squeezing the layout. */
+  @media (max-width: 900px) {
+    #sidebar {
+      position: fixed; left: 0; top: 0; bottom: 0; z-index: 40;
+      box-shadow: 0 0 24px rgba(0,0,0,.6);
+    }
+    #sidebar.hidden { display: none; }
+  /* Vertical splitter between the panel and the view. It is wider than it
+     looks so it stays easy to hit with a mouse or a finger. */
+  #sbResize {
+    flex: 0 0 10px; margin-left: -5px; margin-right: -4px; z-index: 41;
+    cursor: col-resize; touch-action: none; align-self: stretch;
+    background: transparent; position: relative;
+    display: flex; align-items: center; justify-content: center;
+  }
+  #sbResize::before {
+    content: ''; position: absolute; top: 0; bottom: 0; left: 50%;
+    width: 1px; background: #303239;
+  }
+  #sbResize::after {
+    content: ''; position: relative; width: 4px; height: 42px;
+    border-radius: 2px; background: #4a4e58;
+    box-shadow: 0 0 0 3px #20242c;
+  }
+  #sbResize:hover::after, #sbResize.dragging::after { background: #7c828e; }
+  #sidebar.hidden + #sbResize { display: none; }
+  /* While dragging, keep the pointer's cursor everywhere and stop text from
+     being selected across the page. */
+  body.resizing-col, body.resizing-col * { cursor: col-resize !important; }
+  body.resizing-row, body.resizing-row * { cursor: row-resize !important; }
+  body.resizing-col, body.resizing-row { user-select: none; }
+    #main { padding: 8px 8px 16px; }
+    #vhSidebar { padding: 8px 13px; font-size: 17px; }  /* thumb-sized */
+    .item { padding: 6px 6px; }                       /* easier to tap */
+    #sidebar button.wide { padding: 10px 12px; }
+    /* The video is the point of the page on a phone; the tuning panel and the
+       help text are desktop conveniences and only get in the way here. They
+       stay in the DOM so the sidebar and stats keep working. */
+    .tune, .hint, #assets { display: none; }
+    #perf { font-size: 11px; line-height: 1.5; }
+  }
+
+  /* ---- AI アシスタント（右サイドバー。web/autogen.js）-------------------- */
+  /* 左のサイドバーと同じ作り（sticky で画面の高さ、幅は変数でつまみが変える）。
+     中身は上から見出し・接続先・会話（伸びる）・入力欄。 */
+  :root { --ai-width: 340px; }
+  #aiSidebar {
+    flex: 0 0 var(--ai-width); width: var(--ai-width); box-sizing: border-box;
+    background: #17181c; border-left: 1px solid #303239;
+    display: flex; flex-direction: column;
+    position: sticky; top: 0; align-self: flex-start;
+    height: 100vh; overflow: hidden;
+  }
+  #aiSidebar[hidden], #aiResize[hidden] { display: none; }
+  /* シミュレートの AI（操作）には、生成のしかた・3D 生成・名指しの欄は無い。 */
+  #aiSidebar.sim .aiModes, #aiSidebar.sim .aiOpts, #aiSidebar.sim #aiMentions { display: none; }
+  #aiSidebar.sim .aiTitle { color: #9fe0b0; }
+  .ndRow .ndMini { flex: 0 0 auto; margin: 0; padding: 1px 7px; font-size: 11px;
+                   background: #2c5b3a; color: #eafbee; border-radius: 4px; }
+  .ndRow .ndMini:hover:enabled { background: #367048; }
+  #aiResize {
+    flex: 0 0 10px; margin-left: -4px; margin-right: -5px; z-index: 41;
+    cursor: col-resize; touch-action: none; align-self: stretch;
+    background: transparent; position: relative;
+    display: flex; align-items: center; justify-content: center;
+  }
+  #aiResize::after {
+    content: ''; position: relative; width: 4px; height: 42px;
+    border-radius: 2px; background: #4a4e58;
+    box-shadow: 0 0 0 3px #20242c;
+  }
+  #aiResize:hover::after, #aiResize.dragging::after { background: #7c828e; }
+  .aiHead {
+    display: flex; align-items: center; gap: 6px;
+    padding: 10px 10px 6px;
+  }
+  .aiTitle { font-weight: 600; font-size: 14px; color: #e8e8e8; margin-right: auto; }
+  .aiHead button {
+    margin: 0; padding: 3px 8px; font-size: 12px; cursor: pointer;
+    background: #24262c; color: #dfe2e7; border: 1px solid #3a3d45; border-radius: 4px;
+  }
+  .aiHead button:hover:enabled { background: #30333a; }
+  .aiHead button:disabled { opacity: .4; }
+  .aiConf {
+    padding: 0 10px 8px; font-size: 11px; color: #8b8f99;
+    border-bottom: 1px solid #26282e; line-height: 1.5;
+  }
+  .aiConf.bad { color: #e0a060; }
+  .aiSub { color: #7b7f88; font-size: 11px; }
+
+  /* 会話。ユーザーの依頼は右寄せの青、AI の結果は左寄せの灰、手で変えた所は
+     中央の注記。古い（LLM に渡さない）ぶんは薄く。 */
+  .aiChat {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto;
+    padding: 10px; display: flex; flex-direction: column; gap: 8px;
+    font-size: 12px; line-height: 1.55; color: #d6dae1;
+  }
+  .aiMsg { max-width: 88%; padding: 7px 10px; border-radius: 10px;
+           white-space: pre-wrap; word-break: break-word; }
+  .aiMsg.user { align-self: flex-end; background: #2f5ea8; color: #fff;
+                border-bottom-right-radius: 3px; }
+  .aiMsg.bot { align-self: flex-start; background: #24272e; border: 1px solid #30333b;
+               border-bottom-left-radius: 3px; }
+  .aiMsg.note { align-self: center; max-width: 94%; background: transparent;
+                border: 1px dashed #4a4536; color: #d9bf86; font-size: 11px; }
+  .aiMsg.old { opacity: .5; }
+  .aiMsg .tag { display: inline-block; font-size: 10px; padding: 0 6px; margin-right: 6px;
+                border-radius: 8px; background: rgba(255,255,255,.18); }
+  .aiMsg .meta { display: block; font-size: 10px; color: #8b909a; margin-top: 3px; }
+  .aiMsg.user .meta { color: #c8d7f2; text-align: right; }
+  .aiMsg ul { margin: 4px 0 0; padding-left: 16px; color: #a9b1be; font-size: 11px;
+              white-space: normal; }
+  .aiMsg.note ul { color: #c9b07a; }
+  .aiMsg.bot.live { border-color: #3d6fc0; }
+  .aiMsg.bot.fail { border-color: #8a5a3a; }
+  .aiMsg details { margin-top: 4px; white-space: normal; }
+  .aiMsg summary { cursor: pointer; font-size: 11px; color: #8fa6c9; }
+  .aiLog {
+    margin: 4px 0 0; padding: 6px 8px; max-height: 220px; overflow: auto;
+    background: #101216; color: #aeb5c1; border-radius: 6px;
+    font: 10.5px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .aiWelcome { color: #8b909a; font-size: 12px; line-height: 1.7; padding: 6px 2px; }
+  .aiWelcome b { color: #cfd4dc; }
+  .aiDots::after { content: '…'; animation: aiBlink 1.2s infinite; }
+  @keyframes aiBlink { 50% { opacity: .2; } }
+
+  /* 入力欄（下に固定）。 */
+  .aiCompose {
+    flex: 0 0 auto; border-top: 1px solid #26282e; padding: 8px 10px 10px;
+    display: flex; flex-direction: column; gap: 6px; font-size: 12px;
+  }
+  .aiModes { display: flex; border: 1px solid #3a3d45; border-radius: 6px; overflow: hidden; }
+  .aiModes label { flex: 1 1 0; cursor: pointer; }
+  .aiModes input { position: absolute; opacity: 0; pointer-events: none; }
+  .aiModes span { display: block; text-align: center; padding: 4px 0; color: #b4bac4;
+                  background: #1d1f24; }
+  .aiModes label + label span { border-left: 1px solid #3a3d45; }
+  .aiModes input:checked + span { background: #2f5ea8; color: #fff; }
+  .aiModes input:focus-visible + span { outline: 1px solid #7aa7ef; outline-offset: -2px; }
+  .aiOpts { display: flex; flex-direction: column; gap: 3px; color: #b4bac4; font-size: 11px; }
+  .aiOpts label { display: flex; align-items: center; gap: 5px; }
+  .aiOpts label[hidden] { display: none; }
+  #aiPrompt {
+    width: 100%; box-sizing: border-box; resize: vertical; min-height: 64px; max-height: 40vh;
+    padding: 7px 9px; border: 1px solid #3a3d45; border-radius: 6px; outline: none;
+    background: #101216; color: #dfe2e7; font: 13px/1.5 system-ui, sans-serif;
+  }
+  #aiPrompt:focus { border-color: #4a70ad; }
+  #aiMentions:empty { display: none; }
+  #aiMentions .ok { color: #7fc48a; }
+  #aiMentions .bad { color: #e0a060; }
+  /* @ の補完（入力欄は下にあるので、一覧は欄の上へ開く）。 */
+  .aiPromptWrap { position: relative; }
+  .aiAc {
+    position: absolute; left: 4px; right: 4px; bottom: 100%; z-index: 5; margin-bottom: 2px;
+    max-height: 220px; overflow: auto;
+    background: #1b1e24; border: 1px solid #3a3d45; border-radius: 6px;
+    box-shadow: 0 -6px 18px rgba(0,0,0,.45); font-size: 12px;
+  }
+  .aiAc div { padding: 4px 10px; cursor: pointer; white-space: nowrap; display: flex; gap: 8px; }
+  .aiAc div.on, .aiAc div:hover { background: #2f5ea8; color: #fff; }
+  .aiAc .aiAcKind { color: #8a909b; font-size: 11px; margin-left: auto; }
+  .aiAc div.on .aiAcKind, .aiAc div:hover .aiAcKind { color: #dfe6f3; }
+  .aiSendRow { display: flex; align-items: center; gap: 6px; }
+  .aiSendRow .aiSub { flex: 0 1 auto; min-width: 0; overflow: hidden;
+                      text-overflow: ellipsis; white-space: nowrap; }
+  .aiSendRow button {
+    margin: 0; padding: 5px 12px; font-size: 12px; border-radius: 4px; cursor: pointer;
+    background: #2f5ea8; color: #fff; border: 1px solid #3d6fc0; flex: 0 0 auto;
+  }
+  .aiSendRow button#aiStop { padding: 5px 9px; background: #2a2d34; border-color: #3a3d45; color: #dfe2e7; }
+  .aiSendRow button:disabled { opacity: .45; cursor: default; }
+  .aiSendRow button:hover:enabled { background: #3a6dbd; }
+  .aiSendRow button#aiStop:hover:enabled { background: #34373f; }
+  .aiBar {
+    flex: 1 1 60px; height: 5px; min-width: 40px; border-radius: 3px;
+    background: #2a2d34; overflow: hidden;
+  }
+  #aiBarFill { height: 100%; width: 0; background: #4a8ae0; transition: width .4s; }
+
+  /* 映像ヘッダー右端の 🤖 AI（右サイドバーの開閉）。開いている間は青く、
+     閉じたまま生成中なら右上に点を出す。 */
+  #vhAi {
+    position: relative; font-size: 13px; padding: 5px 11px; margin: 0; cursor: pointer;
+    background: #24262c; color: #ddd; border: 1px solid #3a3d45; border-radius: 5px;
+    flex: 0 0 auto;
+  }
+  #vhAi:hover { background: #30333a; }
+  #vhAi.on { background: #2f5ea8; border-color: #3d6fc0; color: #fff; }
+  /* Charon Rocky への入口。動いていれば緑の点（rocky.js）。 */
+  #vhRocky {
+    position: relative; font-size: 13px; padding: 5px 11px; margin: 0; cursor: pointer;
+    background: #24262c; color: #9aa0aa; border: 1px solid #3a3d45; border-radius: 5px;
+    flex: 0 0 auto;
+  }
+  #vhRocky:hover { background: #30333a; }
+  #vhRocky.on { color: #ddd; }
+  #vhRocky.on::after {
+    content: ''; position: absolute; top: -3px; right: -3px; width: 8px; height: 8px;
+    border-radius: 50%; background: #5fb37a; box-shadow: 0 0 0 2px #17181c;
+  }
+  #vhRocky[hidden], body.popup #vhRocky { display: none; }
+  #vhAi.busy::after {
+    content: ''; position: absolute; top: -3px; right: -3px; width: 8px; height: 8px;
+    border-radius: 50%; background: #4a8ae0; box-shadow: 0 0 0 2px #17181c;
+    animation: aiBlink 1.2s infinite;
+  }
+  body.popup #aiSidebar, body.popup #aiResize, body.popup #vhAi { display: none; }
+  /* 狭い画面では左のサイドバーと同じく映像の上に重ねる。 */
+  @media (max-width: 900px) {
+    #aiSidebar {
+      position: fixed; right: 0; top: 0; bottom: 0; z-index: 40;
+      width: min(var(--ai-width), 100vw); box-shadow: 0 0 24px rgba(0,0,0,.6);
+    }
+    #aiResize { display: none; }
+  }
+
+  /* ---- スコープ（制御器の時系列。control.js）---------------------------- */
+  #scopeWin {
+    position: absolute; right: 12px; bottom: 12px; z-index: 5;
+    width: 560px; height: 320px; min-width: 300px; min-height: 180px;
+    display: flex; flex-direction: column; resize: both; overflow: hidden;
+    background: rgba(14, 16, 20, 0.92); border: 1px solid #343a46;
+    border-radius: 6px; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+  }
+  #scopeWin[hidden] { display: none; }
+  #scopeWin, #scopeWin * { cursor: auto; }
+  #scopeWin button, #scopeWin a, #scopeWin select { cursor: pointer; }
+  .scHead {
+    display: flex; align-items: center; gap: 6px; padding: 4px 6px;
+    border-bottom: 1px solid #2a2f39; font-size: 12px; user-select: none;
+  }
+  #scopeWin .scHead { cursor: move; }
+  .scTitle { font-weight: 600; margin-right: 4px; white-space: nowrap; }
+  .scHead .strSel { max-width: 150px; }
+  .scHead button, .scHead a {
+    background: #1d2129; color: #d6dae1; border: 1px solid #353b47;
+    border-radius: 3px; padding: 1px 7px; font-size: 12px; text-decoration: none;
+  }
+  .scHead button:last-child { margin-left: auto; }
+  #scCanvas { flex: 1; width: 100%; min-height: 0; display: block; }
+  .scLegend {
+    display: flex; flex-wrap: wrap; gap: 2px 10px; padding: 3px 8px 5px;
+    font-size: 11px; color: #b8bec8; max-height: 64px; overflow-y: auto;
+  }
+  .scLegend label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .scLegend .sw { width: 10px; height: 3px; border-radius: 1px; display: inline-block; }
+  .scLegend .val { color: #8b919c; font-variant-numeric: tabular-nums; }
+  /* 数式エディタ（control.js の #fxEd）。XML エディタと同じ作り。 */
+  #fxEd {
+    position: fixed; inset: 0; z-index: 60;
+    display: flex; align-items: center; justify-content: center;
+  }
+  #fxEd[hidden] { display: none; }
+  #fxEd, #fxEd * { cursor: auto; }
+  #fxEd button, #fxEd select, #fxEd .ndBack { cursor: pointer; }
+  #fxName { width: 150px; }
+  #fxText {
+    flex: 1; width: 100%; resize: none; border: 0; outline: none;
+    padding: 10px 12px; box-sizing: border-box;
+    background: #101216; color: #cdd3dd;
+    font: 13px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
+    white-space: pre; tab-size: 4;
+  }
+  #ndTextBtn[hidden] { display: none; }
+
+/* ノード＆ビーム構造の構造編集モード（nodebeam.js）: つながったビームの 1 本ぶん。 */
+.nbBeam { border-left: 2px solid rgba(80, 220, 255, 0.5); padding-left: 6px; margin: 4px 0; }
+.nbGrid {
+  display: grid; grid-template-columns: auto 1fr auto 1fr; gap: 3px 6px; align-items: center;
+  font-size: 11px; color: #9aa0aa;
+}
+.nbGrid .num { max-width: none; width: 100%; }
+.nbWheel { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; font-size: 11px; }
+/* Inspector の「車輪」節の車輪のカード（app.js の renderVehicleSection）。 */
+.whGrid {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 8px; align-items: center;
+  font-size: 11px; color: #9aa0aa;
+}
+.whGrid .num { max-width: none; width: 100%; min-width: 0; }
+.whGrid input[type="checkbox"] { justify-self: start; }
+.whXyz { display: flex; gap: 3px; min-width: 0; }
+.whXyz .num { padding-left: 3px; padding-right: 1px; font-size: 11px; -moz-appearance: textfield; }
+.whXyz .num::-webkit-inner-spin-button,
+.whXyz .num::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.nbWheel .num { max-width: 6em; }
+
+/* ---- 設定の表（World タブと Inspector タブ）--------------------------------------
+   見出しと値の 2 つの子を持つ行（.edRow）を、見出しの列 + 値の列の表にして、どの行も値の
+   欄の左端と右端をそろえる（Unity の Inspector と同じ並び）。値の列は欄を幅いっぱいに、
+   2〜3 個の組（<span> にまとめた欄）は等分に並べる。チェックボックスと色は値の列の左端。
+   以前は行ごとに欄の幅（55%）・セレクトの幅・組の折り返しがばらばらだった。
+   対象は「最初の子が見出しの <span> で、子がちょうど 2 つ」の行だけ（:has で選ぶ）=
+   ボタンだけの行・セレクト + ボタンの行・テレインの層の行などの別の作りは今までどおり。
+   UI の Inspector（.uiRow）は値の側の作り（.uiEdit）が別なので外す。 */
+:is(#panePhysics, #paneEditor) { --setLabel: clamp(84px, 40%, 170px); }
+/* hidden の行は出さない（id 付きの規則は .edRow[hidden] より強いので、ここでも外す）。 */
+:is(#panePhysics, #paneEditor) .edRow:not([hidden]):not(.btnRow):not(.layerRow):not(.uiRow):has(> span:first-child + :last-child) {
+  display: grid; grid-template-columns: var(--setLabel) minmax(0, 1fr);
+  gap: 4px 8px; min-height: 24px;
+}
+/* 選んだ行（下の規則の頭）。長いので変数の代わりに同じ選択子を書く。 */
+:is(#panePhysics, #paneEditor) .edRow:not(.btnRow):not(.layerRow):not(.uiRow):has(> span:first-child + :last-child) > :first-child {
+  line-height: 1.3; overflow-wrap: anywhere; min-width: 0;
+}
+/* 値の列: 1 つの欄・セレクトは幅いっぱい。 */
+:is(#panePhysics, #paneEditor) .edRow:not(.btnRow):not(.layerRow):not(.uiRow):has(> span:first-child + :last-child) > :nth-child(2):is(.num, .txt, .strSel, select, input[type="range"]) {
+  width: 100%; max-width: none; min-width: 0; box-sizing: border-box; margin: 0;
+}
+/* 値の列: 欄の組（<span> / .ndVec）は等分に横へ並べる（数の欄は縮むので折り返さない。
+   チェックボックスのラベルが並ぶ行 = 当てないレイヤなどは入りきらなければ折り返す）。中の文字・ラベル・
+   チェックボックス・色・ボタンは自分の幅のまま。 */
+:is(#panePhysics, #paneEditor) .edRow:not(.btnRow):not(.layerRow):not(.uiRow):has(> span:first-child + :last-child) > span:nth-child(2) {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; width: 100%;
+}
+:is(#panePhysics, #paneEditor) .edRow:not(.btnRow):not(.layerRow):not(.uiRow):has(> span:first-child + :last-child) > span:nth-child(2) > :is(.num, .txt, .strSel, select, input[type="range"]) {
+  flex: 1 1 0; width: auto; max-width: none; min-width: 0;
+}
+:is(#panePhysics, #paneEditor) .edRow span > :is(input[type="checkbox"], input[type="color"], .col, label, button) {
+  flex: 0 0 auto;
+}
+:is(#panePhysics, #paneEditor) .edRow span > label { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+/* チェックボックス・色・ボタン・読むだけの値は値の列の左端（幅は自分のまま）。 */
+:is(#panePhysics, #paneEditor) .edRow:not(.btnRow) > :nth-child(2):is(input[type="checkbox"], input[type="color"], .col, button, b.val) {
+  justify-self: start; margin: 0;
+}
+:is(#panePhysics, #paneEditor) .edRow span > input[type="checkbox"] { margin: 0; }
+:is(#panePhysics, #paneEditor) input[type="color"] {
+  width: 42px; height: 22px; padding: 0; border: 1px solid #3a3d45;
+  border-radius: 4px; background: #212329;
+}
+/* 見出しの無い 1 つだけの欄・セレクトの行（ジョイントの相手の選択など）は幅いっぱい。 */
+:is(#panePhysics, #paneEditor) .edRow > :only-child:is(.num, .txt, .strSel, select) {
+  width: 100%; max-width: none;
+}
+/* セレクト + ボタン（イベントを付ける・ジョイントの相手など）: セレクトを幅いっぱいに。 */
+:is(#panePhysics, #paneEditor) .edRow:has(> select:first-child + button:last-child) > select {
+  flex: 1 1 auto; max-width: none; min-width: 0;
+}
+/* 位置・回転・スケールは幅に応じて見出しを上に移す。 */
+:is(#panePhysics, #paneEditor) .trRow { grid-template-columns: minmax(0,1fr) repeat(3,minmax(0,1fr)); gap:4px; }
+:is(#panePhysics, #paneEditor) .trName { white-space:normal; overflow-wrap:anywhere; }
+#sidebar .trCell { align-items:center; gap:3px; }
+#sidebar .trCell .axis { background:none; padding:0; font-size:10px; }
+#sidebar .trCell .axX { color:#ff9997; }
+#sidebar .trCell .axY { color:#97d395; }
+#sidebar .trCell .axZ { color:#8cbcff; }
+#sidebar { container-type:inline-size; container-name:sidebar; }
+@container sidebar (max-width: 315px) {
+  :is(#panePhysics, #paneEditor) .trRow { grid-template-columns:repeat(3,minmax(0,1fr)); row-gap:2px; }
+  #sidebar .trName { grid-column:1/-1; }
+}
+/* 数の欄のスピンボタンは消す（狭い欄では数字が隠れる。値はキーの ↑↓ とホイールでも変わる）。 */
+:is(#panePhysics, #paneEditor) .num { -moz-appearance: textfield; padding-left: 4px; padding-right: 4px; }
+:is(#panePhysics, #paneEditor) .num::-webkit-inner-spin-button,
+:is(#panePhysics, #paneEditor) .num::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+/* 反復・レート・接触・配信の行（.tuneRow = 見出しと今の値 + ボタン列 / セレクト / スライダー）も
+   同じ 2 列の表にする。ボタン列は値の列の左から並べ、狭いと折り返す（横にはみ出さない）。 */
+/* 車輪のカード（.whGrid）の見出しの列も同じ幅に（カードの内側の幅に対する割合なので、外の
+   行と近い位置にそろう）。 */
+#paneEditor .whGrid { grid-template-columns: var(--setLabel) minmax(0, 1fr); font-size: 12px; }
+#panePhysics .tuneRow:not([hidden]) {
+  display: grid; grid-template-columns: var(--setLabel) minmax(0, 1fr);
+  gap: 4px 8px; min-height: 24px;
+}
+#panePhysics .tuneRow > :first-child { line-height: 1.3; overflow-wrap: anywhere; }
+#panePhysics .tuneRow .btns { flex-wrap: wrap; justify-content: flex-start; min-width: 0; }
+#panePhysics .tuneRow .btns button { flex: 1 1 0; min-width: 30px; }
+#panePhysics .tuneRow > :nth-child(2):is(select, .strSel, input[type="range"]) {
+  width: 100%; max-width: none; min-width: 0; box-sizing: border-box; margin: 0;
+}
+@container sidebar (max-width: 205px) {
+  #objList .item { flex-wrap:wrap; row-gap:0; flex-shrink:0; }
+  #objList .item .sub { flex-basis:100%; text-align:right; }
+  #sidebar .sbTabs { padding-inline:3px; gap:1px; }
+  #sidebar .sbTab { font-size:10px; padding-inline:0; }
+  #tabPhysics > span { display:none; }
+  #sidebar .sbSecHead { flex-wrap:wrap; gap:4px; }
+  #sidebar :is(.stressField,.tuneRow):not([hidden]),
+  #sidebar :is(#paneEditor,#panePhysics) .edRow:has(> span:first-child + :last-child):not(:has(> input[type=checkbox])) {
+    grid-template-columns:minmax(0,1fr); row-gap:2px;
+  }
+  #sidebar [data-unit]::after { bottom:5px; }
+  #sidebar .stepRow { flex-wrap:wrap; }
+  #sidebar .stepRow #runToBtn { flex-basis:100%; }
+  #sidebar .playRow button.wide { padding-inline:0; font-size:11px; }
+  #sidebar .speedRow { flex-direction:column; align-items:stretch; gap:3px; }
+  #sidebar .stressActions { flex-direction:column; }
+  #sidebar .stressPanel > summary { flex-wrap:wrap; }
+  #sidebar .stressResults > div { flex-wrap:wrap; }
+}
+
+/* ---- チェックボックス ---------------------------------------------------------
+   ブラウザ標準の見た目（OS の白い四角）をやめ、暗い画面に合う角の丸い四角にする。チェックは
+   白いレ点が伸びて出る、オンは UI の青。キーボードのフォーカスは輪で示す。見た目だけの
+   置き換えで、checked / onchange / disabled の振る舞いはそのまま。制御盤の別窓（panel.js の
+   PANEL_HTML）にも同じ規則を入れてある。 */
+input[type="checkbox"] {
+  -webkit-appearance: none; appearance: none;
+  flex: 0 0 auto; position: relative; display: inline-grid; place-content: center;
+  width: 16px; height: 16px; margin: 0; padding: 0; vertical-align: -3px;
+  border: 1.5px solid #4b515c; border-radius: 4px; background: #1a1c21;
+  cursor: pointer; transition: background-color .12s, border-color .12s, box-shadow .12s;
+}
+input[type="checkbox"]::after {
+  content: ''; width: 9px; height: 5px; margin-top: -2px;
+  border: solid #fff; border-width: 0 0 2px 2px; transform: rotate(-45deg) scale(0);
+  transition: transform .12s ease-out;
+}
+input[type="checkbox"]:hover:not(:disabled) { border-color: #7a8291; }
+input[type="checkbox"]:checked { background: #3f7be0; border-color: #3f7be0; }
+input[type="checkbox"]:checked:hover:not(:disabled) { background: #5590ec; border-color: #5590ec; }
+input[type="checkbox"]:checked::after { transform: rotate(-45deg) scale(1); }
+input[type="checkbox"]:indeterminate { background: #3f7be0; border-color: #3f7be0; }
+input[type="checkbox"]:indeterminate::after {
+  width: 8px; height: 0; margin: 0; border-width: 0 0 2px 0; transform: none;
+}
+input[type="checkbox"]:focus-visible { outline: none; box-shadow: 0 0 0 3px rgba(63, 123, 224, .35); }
+input[type="checkbox"]:disabled { opacity: .4; cursor: default; }
+
+/* ---- アセットパネルのフォルダ（assetfolders.js）----------------------------------
+   左 = フォルダの木、右 = 開いているフォルダの中身。木の高さは右の一覧（右下のつまみで
+   変える .asList の高さ）に揃う。 */
+.asBody { display: flex; min-height: 0; }
+.asBody .asList { flex: 1 1 auto; min-width: 0; }
+.asTree {
+  /* 行数を親の高さの計算から外し、右の一覧の高さに合わせてツリー内でスクロールする。 */
+  contain: size;
+  box-sizing: border-box; flex: 0 0 var(--asset-tree-width, 174px);
+  max-width: max(40%, 100% - 124px);
+  overflow-y: auto; overflow-x: hidden; padding: 8px 4px 2px 0;
+  font-size: 12px; color: #b8bcc4;
+  scrollbar-width: thin; scrollbar-color: #3a3d45 transparent;
+}
+#assetTreeResize {
+  flex: 0 0 12px; display: grid; place-items: center;
+  cursor: col-resize; touch-action: none;
+  background: linear-gradient(#303239, #303239) center / 1px 100% no-repeat;
+}
+#assetTreeResize::after {
+  content: ''; width: 4px; height: 32px; border-radius: 2px; background: #4a4e58;
+}
+#assetTreeResize:hover::after, #assetTreeResize.dragging::after { background: #7c828e; }
+#assets.collapsed .asBody { display: none; }
+.atNode {
+  display: flex; align-items: center; gap: 4px; padding: 3px 4px 3px calc(4px + var(--depth, 0) * 12px);
+  border-radius: 4px; cursor: pointer; white-space: nowrap; user-select: none;
+}
+.atNode:hover { background: #23262e; }
+.atNode.cur { background: #232b3a; color: #eaf1fb; box-shadow: inset 2px 0 0 #4a70ad; }
+.atCaret { flex: 0 0 10px; color: #7b7f88; font-size: 10px; text-align: center; }
+.atCaret span { display: inline-block; width: 10px; }
+.atIcon { flex: 0 0 auto; }
+.atLabel { overflow: hidden; text-overflow: ellipsis; }
+.atNote { padding: 4px; font-size: 10.5px; color: #7b7f88; }
+/* パンくず（タイルの並びの先頭に 1 行）。 */
+.asCrumb {
+  flex: 0 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+  font-size: 12px; color: #7b7f88; padding: 0 2px 2px;
+}
+.asCrumb .link { color: #b8c7e0; cursor: pointer; }
+.asCrumb .link:hover { text-decoration: underline; }
+.asCrumb .asLock { margin-left: 8px; font-size: 11px; color: #8b8f99; }
+.asItem.folder .ico { filter: saturate(.8); }
+#assetPreview {
+  width: min(860px, 88vw); padding: 14px; border: 1px solid #414957;
+  border-radius: 9px; color: #e8e8e8; background: #20242c; color-scheme: dark;
+}
+#assetPreview::backdrop { background: #090d14aa; }
+#assetPreview header, #previewTabs { display: flex; gap: 10px; align-items: center; }
+#previewTitle { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#assetPreview header span { font-size: 12px; color: #a6b0c0; }
+#assetPreview button { padding: 5px 10px; margin: 0; background: #343b48; font-size: 13px; }
+#previewTabs:not(:empty) { margin-top: 10px; }
+#previewTabs [aria-pressed="true"] { background: #345580; }
+#assetPreview textarea {
+  display: block; box-sizing: border-box; width: 100%; height: min(60vh, 620px);
+  margin-top: 12px; padding: 12px; resize: none; border: 1px solid #373f4e; border-radius: 5px;
+  color: #dce5ef; background: #14171c; font: 14px/1.65 Consolas, monospace; tab-size: 4;
+}
+/* ドラッグで運んでいる先のフォルダ（タイル・木）。 */
+.asItem.dropover, .atNode.dropover {
+  background: #1f3326; border-color: #5fb37a; box-shadow: inset 0 0 0 1px #5fb37a;
+}
