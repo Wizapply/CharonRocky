@@ -4,6 +4,24 @@
 
 **現在地：最初の動く版（0.1.0）。** 部品 8 種を寸法から作り、保存し、Core へ配置できる。言葉で頼んで設計する機能（AI）と、部品どうしをつなぐ機構の設計はまだない。
 
+## Charon プロジェクトについて
+
+Charon プロジェクトでは、技術基盤からユーザーが作る最終成果物までを、天体の中心から表層へと広がる 5 つの層にたとえています。
+
+**Core → Rocky → Mantle → Crust → Surface**
+
+| 名称 | 意味 | 概要 |
+|---|---|---|
+| [Charon Core](https://github.com/Wizapply/CharonCore) | 核 | 仮想空間システムを支える技術基盤およびLLMを用いたシーン設計 |
+| **Charon Rocky** | 岩石層 | 仮想空間で実験を行うためのアセットの生成・設計・配置を行うシステム |
+| Charon Mantle | マントル | 仮想空間の実行に必要な装置およびクラウドサービスの計算資源 |
+| Charon Crust | 地殻 | 専門分野に特化した実験・学習・最適化を行うツールおよびアプリケーション |
+| Charon Surface | 表層 | Charonを用いて制作されたアプリケーションやサービス |
+
+このリポジトリの **Charon Rocky** は、実験に使うアセットの生成・設計・配置を担います。技術基盤である Core（核）のすぐ外側で、仮想空間に置く物を形づくる層であることから、Rocky（岩石層）と名付けました。
+これらは全てを通す必要はなく、CoreからSurfaceだけも可能です。
+
+Rocky は Core を下位基盤として使う独立した製品です。Core のソースは取り込まず、HTTP とファイルだけでつなぎます。資料中の「本体」は Charon Core を指します。
 ## 使い方
 
 ### 準備（初回だけ）
@@ -75,20 +93,6 @@ AI が書いたコードを動かすための隔離が、この PC で効くか�
 | `rocky/server.py`・`web/` | 画面と API |
 
 部品を足すときは、`catalog.py` に寸法と期待値、`shapes.py` に形を書く。`web/core.css`・`dialog.js`・`logo.png`・`favicon.ico` は Core の `web/` の写しなので、ここでは直さない。
-
-## Charon の中での位置
-
-**Core → Rocky → Mantle → Crust → Surface**
-
-| 層 | 役割（Charon Core の README の定義） |
-|---|---|
-| Charon Core | 仮想空間システムを支える技術基盤およびLLMを用いたシーン設計 |
-| **Charon Rocky** | **仮想空間で実験を行うためのアセットの生成・設計・配置** |
-| Charon Mantle | 実行に必要な装置およびクラウドの計算資源 |
-| Charon Crust | 専門分野の実験・学習・最適化ツール |
-| Charon Surface | Charon で作られたアプリケーションやサービス |
-
-Rocky は Core を下位基盤として使う独立した製品。Core のソースは取り込まず、HTTP とファイルだけでつなぐ。資料中の「本体」は Charon Core を指す。
 
 ## 方針
 
