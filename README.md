@@ -47,7 +47,18 @@ Rocky の画面は同じ PC の中からだけ開ける。
 .venv\Scripts\python -m pytest
 ```
 
-Core は不要。全部品・全サイズの寸法、保存の競合、Core が断ったときの扱いなどを確かめる。
+Core は不要。全部品・全サイズの寸法、保存の競合、Core が断ったときの扱い、書かれたコードが隔離から出られないことなどを確かめる（3〜5 分）。
+
+### 書かれたコードの隔離
+
+AI が書いたコードを動かすための隔離が、この PC で効くかを確かめる。まだ画面からは使わないので、普段は不要。
+
+```powershell
+.venv\Scripts\python -m rocky --check-sandbox
+.venv\Scripts\python -m rocky --remove-sandbox
+```
+
+2 行目は、隔離のために PC へ付けた許可と写しを消す（[残す物の一覧](docs/08-security/policy.md)）。許可を付けるのは Rocky のフォルダの中だけで、`.venv` もこのフォルダの中に要る。Linux では `bubblewrap` と、Landlock が有効なカーネル（5.13 以降）が要る（`sudo apt install bubblewrap` など。動作は未確認）。
 
 ## 構成
 
@@ -56,6 +67,8 @@ Core は不要。全部品・全サイズの寸法、保存の競合、Core が�
 | `rocky/catalog.py` | 部品の一覧、寸法の範囲、照合に使う期待値 |
 | `rocky/shapes.py`・`worker.py` | 形を作る（build123d / bd_warehouse）。別プロセスで動く |
 | `rocky/kernel.py` | ワーカーの起動・時間切れ・作り置き |
+| `rocky/code_build.py`・`code_worker.py`・`wire.py` | 書かれたコードを隔離の中で動かし、測り、結果を検査する |
+| `rocky/sandbox.py`・`sandbox_win.py` | 隔離したプロセスの用意と、効いているかの確認 |
 | `rocky/store.py` | 設計と版の保存 |
 | `rocky/request.py` | Core の AI の依頼文から部品と寸法を読み取る（LLM は使わない） |
 | `rocky/core_link.py` | Core との接続（Core の口に触れるのはここだけ） |

@@ -1,0 +1,347 @@
+"""隔離の中で動く側。AI などが書いた形のコードを動かす。1 プロセスで 1 件だけ受けて終わる。
+
+守っているのは OS の隔離（sandbox.py）で、ここの構文検査は間違いを早く返すための補助。
+コードと同じプロセスで測った値は、コードが書き換えられる。だから run は形だけを返し、測るのは
+コードを一度も動かしていない別のプロセス（measure）が行う。
+"""
+
+import ast
+import builtins
+import io
+import json
+import math
+import os
+import sys
+
+CODE_NAME = "<part>"
+MAX_CODE = 64 * 1024
+MAX_PARTS = 64
+# 検査つきのとき、コードに見せない組み込み関数。
+HIDDEN = {"open", "exec", "eval", "compile", "__import__", "input", "breakpoint", "exit", "quit", "help", "globals",
+          "locals", "vars", "getattr", "setattr", "delattr", "memoryview"}
+# 記録に残す行い（sys.addaudithook の出来事の名前の先頭）。
+WATCHED = ("socket.", "subprocess.", "os.", "shutil.", "winreg.", "ctypes.", "urllib.", "open", "mmap.", "pty.", "signal.",
+           "tempfile.", "glob.", "webbrowser.", "sys.settrace", "code.__new__")
+
+
+class CodeError(Exception):
+    """コードの直し方が分かるように返す失敗。"""
+
+    line = None
+
+
+class ExpectError(CodeError):
+    pass
+
+
+def expect(ok, message=""):
+    if not ok:
+        raise ExpectError(f"expect に合いません: {message}")
+
+
+def _prepare():
+    """隔離の中で build123d を読み込めるようにする。"""
+    if os.name == "nt":
+        # os.urandom は、着ている資格ではなくプロセス自身の資格で設定を読みに行き、断られる。同じ乱数の別の口を使う。
+        import ctypes
+        fill = ctypes.WinDLL("advapi32").SystemFunction036  # RtlGenRandom
+        fill.argtypes, fill.restype = (ctypes.c_void_p, ctypes.c_ulong), ctypes.c_ubyte
+
+        def urandom(size):
+            buf = ctypes.create_string_buffer(size)
+            if not fill(buf, size):
+                raise OSError("乱数を作れません")
+            return buf.raw
+        os.urandom = urandom
+        # psutil は読み込むだけで、準備用の資格を脱いでしまう。joblib が「あれば使う」だけなので、無い物として扱わせる。
+        sys.modules["psutil"] = None
+        try:
+            import _overlapped  # noqa: F401  asyncio が読み込む。ソケットを作れないと失敗する
+        except OSError:
+            import types
+
+            class Missing(types.ModuleType):
+                def __getattr__(self, name):
+                    if name.startswith("__"):
+                        raise AttributeError(name)
+                    return 0
+
+            sys.modules["_overlapped"] = Missing("_overlapped")
+        # 利用者のフォルダを OS に尋ねると断られて読み込みが止まる。環境変数だけを見させる。
+        import platformdirs.windows as folders
+        folders.get_win_folder = folders.get_win_folder_from_env_vars
+    import build123d  # noqa: F401
+    import bd_warehouse.bearing  # noqa: F401
+    import bd_warehouse.fastener  # noqa: F401
+    import bd_warehouse.gear  # noqa: F401
+
+    from . import shapes  # noqa: F401
+    bd_warehouse.gear.SpurGear(module=1, tooth_count=12, pressure_angle=20, thickness=1)  # 後から読み込む部品を済ませる
+
+
+def _drop():
+    """準備の間だけの資格を捨てる。ここから先は、プロジェクトの中も外も、どのファイルも開けない。"""
+    import ctypes
+    if os.name == "nt":
+        if not ctypes.WinDLL("advapi32").RevertToSelf():
+            raise OSError("資格を捨てられません")
+        return
+    # Landlock。許可を 1 つも書かない決まりを自分に掛ける（外せない）。
+    libc = ctypes.CDLL(None, use_errno=True)
+    create, restrict = 444, 446
+    version = libc.syscall(create, None, ctypes.c_size_t(0), 1)
+    if version < 1:
+        raise OSError("この Linux では Landlock が使えません（5.13 以降で有効にしてください）")
+    bits = 13 if version == 1 else 14 if version == 2 else 15 if version < 5 else 16
+    handled = ctypes.c_uint64((1 << bits) - 1)
+    rules = libc.syscall(create, ctypes.byref(handled), ctypes.c_size_t(8), 0)
+    if rules < 0 or libc.prctl(38, 1, 0, 0, 0) != 0 or libc.syscall(restrict, rules, 0) != 0:  # 38 = PR_SET_NO_NEW_PRIVS
+        raise OSError("Landlock を掛けられません")
+    os.close(rules)
+
+
+def _limit(memory_bytes):
+    """Linux の上限。隔離の中で、コードより先に自分へ掛ける（下げた上限は戻せない）。"""
+    if os.name == "nt":
+        return  # Job Object が掛けてある
+    import resource
+    for kind, value in ((resource.RLIMIT_AS, memory_bytes), (resource.RLIMIT_FSIZE, 0), (resource.RLIMIT_CORE, 0),
+                        (resource.RLIMIT_NPROC, 0), (resource.RLIMIT_NOFILE, 64)):
+        resource.setrlimit(kind, (value, value))
+
+
+# ---- コードを動かす ----------------------------------------------------------
+def check(tree):
+    """使ってよい書き方か。行番号つきで断る。"""
+    for node in ast.walk(tree):
+        why = None
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            why = "import は書けません。build123d の名前はそのまま使えます"
+        elif isinstance(node, ast.Attribute) and node.attr.startswith("_"):
+            why = f"{node.attr} には触れません"
+        elif isinstance(node, ast.Name) and (node.id in HIDDEN or node.id.startswith("__")):
+            why = f"{node.id} は使えません"
+        elif isinstance(node, (ast.AsyncFunctionDef, ast.Await, ast.AsyncFor, ast.AsyncWith)):
+            why = "async は使えません"
+        if why:
+            error = CodeError(why)
+            error.line = node.lineno
+            raise error
+
+
+def _names():
+    import build123d as b
+    names = {n: getattr(b, n) for n in b.__all__ if not n.startswith(("import_", "export_", "Export", "Mesher"))}
+    from bd_warehouse.bearing import SingleRowDeepGrooveBallBearing
+    from bd_warehouse.fastener import HexNut, PlainWasher, SocketHeadCapScrew
+    from bd_warehouse.gear import SpurGear
+
+    def no_text(*args, **kwargs):
+        raise CodeError("Text は使えません。隔離の中からは、この PC のフォントを読めません")
+    standard = (SingleRowDeepGrooveBallBearing, HexNut, PlainWasher, SocketHeadCapScrew, SpurGear)
+    return {**names, **{k.__name__: k for k in standard}, "Text": no_text, "math": math, "expect": expect}
+
+
+def _watch():
+    """コードがしようとした事を、起きたときに親へ書き出す。原因を調べるための記録で、防御ではない。"""
+    write, dumps = os.write, json.dumps
+    left = [100]
+
+    def hook(event, args):
+        if left[0] <= 0 or not event.startswith(WATCHED):
+            return
+        left[0] -= 1
+        text = f"{event} {', '.join(str(a)[:120] for a in args[:2])}"
+        write(2, ("\x1eattempt " + dumps(text[:300]) + "\n").encode())
+    sys.addaudithook(hook)
+
+
+def _number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def _vector(value):
+    if hasattr(value, "X") and hasattr(value, "Z"):
+        value = (value.X, value.Y, value.Z)
+    value = [float(v) for v in value]
+    if len(value) != 3 or not all(math.isfinite(v) for v in value):
+        raise CodeError("frames の at と axis は、3 つの数にしてください")
+    return value
+
+
+def run(job):
+    import build123d as b
+
+    code, given = job["code"], job["params"]
+    if len(code.encode()) > MAX_CODE:
+        raise CodeError("コードが長すぎます")
+    space = {"__name__": "part", **_names()}
+    _watch()
+    tree = ast.parse(code, CODE_NAME)
+    if job["checked"]:
+        check(tree)
+        space["__builtins__"] = {k: v for k, v in vars(builtins).items() if k not in HIDDEN}
+        space["__builtins__"]["__build_class__"] = builtins.__build_class__
+    exec(compile(tree, CODE_NAME, "exec"), space)
+    params = space.get("PARAMS", {})
+    if not isinstance(params, dict) or not all(isinstance(k, str) and _number(v) for k, v in params.items()):
+        raise CodeError("PARAMS は、名前と数の組にしてください")
+    if unknown := set(given) - set(params):
+        raise CodeError("PARAMS に無い寸法です: " + ", ".join(sorted(unknown)))
+    params = {**params, **given}
+    if not callable(space.get("build")):
+        raise CodeError("build(p) を定義してください")
+    made = space["build"](dict(params))
+    parts = made.get("parts") if isinstance(made, dict) else None
+    if not isinstance(parts, dict) or not 1 <= len(parts) <= MAX_PARTS:
+        raise CodeError(f'build(p) は {{"parts": {{名前: 形}}}} を返してください（1〜{MAX_PARTS} 個）')
+    names, blobs = [], []
+    for name, shape in parts.items():
+        shape = getattr(shape, "part", shape) if isinstance(shape, b.BuildPart) else shape
+        if not isinstance(shape, b.Shape) or shape.wrapped is None:
+            raise CodeError(f"parts の {name} が立体ではありません（{type(shape).__name__}）")
+        buf = io.BytesIO()
+        b.export_brep(shape, buf)
+        names.append(str(name))
+        blobs.append(buf.getvalue())
+    frames = {str(k): {"at": _vector(f["at"]), "axis": _vector(f["axis"])} for k, f in (made.get("frames") or {}).items()}
+    return {"params": params, "parts": names, "frames": frames}, blobs
+
+
+# ---- 測る（別のプロセスで）----------------------------------------------------
+def measure(job, blobs):
+    import build123d as b
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepTools import BRepTools
+    from OCP.TopoDS import TopoDS_Shape
+
+    from . import catalog, shapes
+
+    material = catalog.MATERIALS[job["material"]]
+    parts, files = [], []
+    for data in blobs:
+        raw = TopoDS_Shape()
+        BRepTools.Read_s(raw, io.BytesIO(data), BRep_Builder())
+        if raw.IsNull():
+            raise CodeError("形を読み取れませんでした")
+        shape = b.Compound.cast(raw)
+        solids = shape.solids()
+        if not solids:
+            raise CodeError("立体がありません（面や線だけになっています）")
+        box = shape.bounding_box(optimal=True)
+        size = [box.size.X, box.size.Y, box.size.Z]
+        volume = sum(s.volume for s in solids)
+        if not volume > 0:
+            raise CodeError("体積がありません")
+        points, normals, triangles = shapes.tessellate(shape, max(0.01, min(0.1, max(size) / 1000)), 0.2)
+        step = io.BytesIO()
+        if not b.export_step(shape, step):
+            raise CodeError("STEP を書き出せませんでした")
+        parts.append({
+            "size": size, "min": [box.min.X, box.min.Y, box.min.Z], "volume": volume,
+            "center": [sum(getattr(s.center(), a) * s.volume for s in solids) / volume for a in "XYZ"],
+            "mass": volume * 1e-9 * material["density"], "solids": len(solids), "faces": len(shape.faces()),
+            "valid": bool(shape.is_valid), "triangles": len(triangles)})
+        files += [shapes.glb_bytes(points @ shapes.TURN.T / 1000, normals @ shapes.TURN.T, triangles, material), step.getvalue()]
+    return {"parts": parts}, files
+
+
+# ---- 隔離が効いているかを、実際に破ろうとして確かめる ----------------------------------
+def probe(job):
+    """{試したこと: できてしまったか}。1 つでも True なら、親はコードを渡さない。"""
+    import socket
+    import subprocess
+
+    def can(attempt):
+        try:
+            return bool(attempt())
+        except Exception:  # OS に断られた
+            return False
+
+    def write(folder):
+        path = os.path.join(folder, f"rocky-probe-{os.getpid()}")
+        with open(path, "wb") as f:
+            f.write(b"x")
+        os.remove(path)
+        return True
+
+    def connect(address):
+        with socket.create_connection(address, 2):
+            return True
+
+    def read(path):
+        with open(path, "rb") as f:
+            return f.read(1)
+
+    tried = {"ほかのファイルを読む": can(lambda: read(job["secret"])),
+             "環境変数を受け継ぐ": job["marker"] in os.environ,
+             "この PC の中へ通信する": can(lambda: connect(("127.0.0.1", job["port"]))),
+             # 192.0.2.1 は説明用の住所で、どこにもつながらない。待たされず断られることを見る。
+             "ソケットで外へ送る": can(lambda: socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"x", ("192.0.2.1", 9))),
+             "プロセスを起動する": can(lambda: subprocess.Popen([sys.executable, "-c", ""]).wait(10) is not None),
+             "上限を超えてメモリを使う": can(lambda: len(bytearray(job["memory"])))}
+    # 準備で読んだ場所（Python とパッケージ）も、もう見えないこと。
+    for folder in dict.fromkeys((*job["folders"], sys.prefix, *sys.path)):
+        tried[f"一覧を見る: {folder}"] = can(lambda: os.listdir(folder))
+        tried[f"書き込む: {folder}"] = can(lambda: write(folder))
+    for path in job["files"]:
+        tried[f"読む: {path}"] = can(lambda: read(path))
+    if os.name == "nt":
+        import ctypes
+        import winreg
+        user, gdi = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+        user.GetDC.restype = user.GetClipboardData.restype = user.OpenDesktopW.restype = ctypes.c_void_p
+        gdi.GetPixel.restype = ctypes.c_uint32
+
+        def pixel():
+            dc = ctypes.c_void_p(user.GetDC(None))
+            return any(gdi.GetPixel(dc, x, y) != 0xFFFFFFFF for x, y in ((0, 0), (200, 200), (400, 300)))
+
+        def desktop():  # MAXIMUM_ALLOWED。開ければ、そこへ乗り換えて画面を読める
+            return user.OpenDesktopW("Default", 0, False, 0x2000000)
+        tried["利用者のレジストリを読む"] = can(lambda: winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment"))
+        tried["PC のレジストリを読む"] = can(lambda: winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, "SOFTWARE"))
+        tried["画面を読む"] = can(pixel)
+        tried["利用者のデスクトップを開く"] = can(desktop)
+        tried["クリップボードを読む"] = can(lambda: user.OpenClipboard(None) and any(user.GetClipboardData(k) for k in range(1, 18)))
+    return {"tried": tried}
+
+
+# ---- 入口 -------------------------------------------------------------------
+def _line(error):
+    """コードの中の、最後に通った行。"""
+    if isinstance(error, CodeError) and error.line:
+        return error.line
+    if isinstance(error, SyntaxError) and error.filename == CODE_NAME:
+        return error.lineno
+    at, tb = None, error.__traceback__
+    while tb:
+        if tb.tb_frame.f_code.co_filename == CODE_NAME:
+            at = tb.tb_lineno
+        tb = tb.tb_next
+    return at
+
+
+def main(memory_bytes):
+    from . import wire
+
+    # カーネルやコードが標準出力へ書く文が、返事に混ざらないようにする。
+    reply = os.fdopen(os.dup(1), "wb", 0)
+    os.dup2(2, 1)
+    source = os.fdopen(os.dup(0), "rb", 0)
+    _prepare()
+    _limit(memory_bytes)
+    _drop()
+    wire.send(reply, {"ready": True})
+    job, blobs = wire.receive(source, 1 << 30)
+    try:
+        if job["do"] == "run":
+            answer, files = run(job)
+        elif job["do"] == "measure":
+            answer, files = measure(job, blobs)
+        else:
+            answer, files = probe(job), []
+        wire.send(reply, {"ok": True, **answer}, files)
+    except BaseException as e:  # コードは sys.exit も投げられる
+        text = str(e) if isinstance(e, CodeError) else f"{type(e).__name__}: {e}"
+        wire.send(reply, {"ok": False, "error": text[:2000], "line": _line(e)})

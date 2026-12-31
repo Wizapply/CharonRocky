@@ -39,6 +39,9 @@ def build(p):
 - 面や辺は位置・向き・種類で選び、選んだ個数を `expect` で確かめてから加工する。通し番号で選ばない。
 - `expect` と戻り値の形（`parts`、`frames`）は当方の提案で、build123d の機能ではない。
 - ファイルの書き出しは実行側だけが行う。
+- 標準部品は、bd_warehouse の `SpurGear`・`SocketHeadCapScrew`・`HexNut`・`PlainWasher`・`SingleRowDeepGrooveBallBearing` をそのまま呼べる。
+- 文字の形（`Text`）は使えない。隔離の中から PC のフォントを読ませないため。
+- 部品・基準・寸法の名前は、文字で始まる 40 字まで（英数字・日本語・`_`・`-`）。
 
 この例は 2026-12-31 に build123d 0.13.0 と 0.15.0 で実行して確認した。結果は[技術選定](../12-research/technology.md)を参照。
 
@@ -55,7 +58,11 @@ def build(p):
 
 ## 今ある実装との関係
 
-0.1.0 には、同梱の部品を別プロセスで作り、計測・照合して .glb と STEP を書き出す仕組みがある（`rocky/shapes.py`・`worker.py`・`kernel.py`）。LLMが書いたコードの実行はここに足す。足りないのは、構文検査、OSによる隔離、エラーと計測値を返して直させる往復、部品と関節の書き出し。
+同梱の部品は、別プロセスで作り、計測・照合して .glb と STEP を書き出す（`rocky/shapes.py`・`worker.py`・`kernel.py`）。
+
+LLMが書くコードには別の実行口がある。`rocky/code_build.py` の `build_code(sandbox, code, params, material)` が、上の 1〜3 と 5 の一部を行い、部品ごとの計測値・.glb・STEP を返す。失敗は `CodeError` で、行番号と理由が付く。画面や API からはまだ呼べない。足りないのは、慣性・円筒面・干渉の計測、期待値との照合、エラーと計測値を返して直させる往復、版の保存、関節の書き出し。
+
+手元の Windows での実測：初回だけ隔離の用意と確認に約 10 秒、そのあとは 1 件約 5 秒（ほとんどがプロセスの起動と build123d の読み込み。次の分を先に起こして縮めている）。待たせている分は、10 分使わなければ終わらせる。
 
 Core にあった試作 `samples/meshgen/`（manifold3d）は削除された。使わない理由は [ADR-022](../11-decisions/2026-12-31-geometry-code.md)。
 

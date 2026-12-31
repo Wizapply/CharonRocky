@@ -18,6 +18,7 @@ from scipy.spatial import ConvexHull
 
 from . import catalog
 
+TURN = np.array([[1, 0, 0], [0, 0, 1], [0, -1, 0]], dtype=float)  # CAD の (x, y, z) → Core の (x, z, -y)
 _BOTTOM = (Align.CENTER, Align.CENTER, Align.MIN)
 
 
@@ -95,7 +96,7 @@ def _linear(c):
     return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
 
 
-def write_glb(path, points, normals, triangles, material):
+def glb_bytes(points, normals, triangles, material):
     pos, nrm = points.astype("<f4"), normals.astype("<f4")
     idx = triangles.astype("<u4").reshape(-1)
     blob = pos.tobytes() + nrm.tobytes() + idx.tobytes()
@@ -120,8 +121,8 @@ def write_glb(path, points, normals, triangles, material):
     head = json.dumps(doc, separators=(",", ":")).encode()
     head += b" " * (-len(head) % 4)
     total = 12 + 8 + len(head) + 8 + len(blob)
-    Path(path).write_bytes(struct.pack("<4sII", b"glTF", 2, total) + struct.pack("<I4s", len(head), b"JSON") + head
-                           + struct.pack("<I4s", len(blob), b"BIN\0") + blob)
+    return (struct.pack("<4sII", b"glTF", 2, total) + struct.pack("<I4s", len(head), b"JSON") + head
+            + struct.pack("<I4s", len(blob), b"BIN\0") + blob)
 
 
 def _hull_center(points):
@@ -162,14 +163,13 @@ def build(spec, out_dir):
     # 軸受は玉と溝が多く、細かく分けると Core の当たり判定が重くなる。
     points, normals, triangles = tessellate(shape, max(0.01, min(0.1, max(size) / 1000)),
                                             0.45 if spec["part"] == "bearing" else 0.2)
-    turn = np.array([[1, 0, 0], [0, 0, 1], [0, -1, 0]], dtype=float)  # (x, y, z) → (x, z, -y)
-    world = points @ turn.T / 1000.0
+    world = points @ TURN.T / 1000.0
     origin = _hull_center(world)
     world -= origin
     mass_center = np.array([sum(getattr(s.center(), a) * s.volume for s in solids) / volume for a in "XYZ"])
-    offset = np.linalg.norm(mass_center @ turn.T / 1000.0 - origin)
+    offset = np.linalg.norm(mass_center @ TURN.T / 1000.0 - origin)
     out = Path(out_dir)
-    write_glb(out / "part.glb", world, normals @ turn.T, triangles, material)
+    (out / "part.glb").write_bytes(glb_bytes(world, normals @ TURN.T, triangles, material))
     if not export_step(shape, str(out / "part.step")):
         raise RuntimeError("STEP の書き出しに失敗しました")
     lo, hi = world.min(axis=0), world.max(axis=0)
