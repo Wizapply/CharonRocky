@@ -2,11 +2,9 @@
 
 import json
 import os
-import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import textwrap
 import time
 
@@ -16,8 +14,6 @@ from rocky import code_worker, wire
 from rocky.code_build import CodeError, _check_glb, build_code
 from rocky.config import ROOT
 from rocky.sandbox import Sandbox, SandboxError
-
-pytestmark = pytest.mark.skipif(os.name != "nt" and not shutil.which("bwrap"), reason="bubblewrap がない")
 
 PLATE = """
 PARAMS = {"width": 100.0, "depth": 60.0, "thickness": 10.0, "margin": 10.0, "hole_d": 6.0, "corner_r": 5.0}
@@ -32,15 +28,6 @@ def build(p):
     return {"parts": {"plate": plate}, "frames": {"mount_center": {"at": (0, 0, 0), "axis": (0, 0, 1)}}}
 """
 BOX = "\ndef build(p):\n    return {'parts': {'a': Box(1, 2, 3)}}\n"
-
-
-@pytest.fixture(scope="module")
-def sandbox():
-    (ROOT / "data").mkdir(exist_ok=True)  # 読み取りの許可は、プロジェクトの中にしか付けない
-    with tempfile.TemporaryDirectory(dir=ROOT / "data", prefix="test-sandbox-", ignore_cleanup_errors=True) as folder:
-        s = Sandbox(folder)
-        yield s
-        s.close()
 
 
 def attack(sandbox, body, **options):

@@ -16,6 +16,7 @@ import sys
 CODE_NAME = "<part>"
 MAX_CODE = 64 * 1024
 MAX_PARTS = 64
+MAX_CYLINDERS = 200
 # 検査つきのとき、コードに見せない組み込み関数。
 HIDDEN = {"open", "exec", "eval", "compile", "__import__", "input", "breakpoint", "exit", "quit", "help", "globals",
           "locals", "vars", "getattr", "setattr", "delattr", "memoryview"}
@@ -209,6 +210,55 @@ def run(job):
 
 
 # ---- 測る（別のプロセスで）----------------------------------------------------
+def cylinders(shape):
+    """円筒の面を、軸と径が同じでつながっている物ごとにまとめる（穴 1 つが 2 面に割れていても 1 つと数える）。
+
+    turn は一周のうち面がある割合。穴や軸は 1、角の丸みは 0.25、長穴の端は 0.5 になる。
+    """
+    import build123d as b
+    from OCP.BRepAdaptor import BRepAdaptor_Surface
+    from OCP.TopAbs import TopAbs_Orientation
+
+    groups = []
+    for face in shape.faces().filter_by(b.GeomType.CYLINDER):
+        surface = BRepAdaptor_Surface(face.wrapped)
+        cylinder = surface.Cylinder()
+        axis, place = cylinder.Axis().Direction(), cylinder.Axis().Location()
+        direction, start = [axis.X(), axis.Y(), axis.Z()], [place.X(), place.Y(), place.Z()]
+        ends = [surface.FirstVParameter(), surface.LastVParameter()]
+        if direction[max(range(3), key=lambda i: (round(abs(direction[i]), 6), i))] < 0:  # 向きの表し方を揃える
+            direction, ends = [-v for v in direction], [-v for v in ends]
+        along = sum(s * d for s, d in zip(start, direction))
+        foot = [s - along * d for s, d in zip(start, direction)]  # 軸の上で、原点に最も近い点
+        low, high = sorted(along + v for v in ends)
+        hole = (face.wrapped.Orientation() == TopAbs_Orientation.TopAbs_REVERSED) == cylinder.Position().Direct()
+        piece = low, high, (surface.LastUParameter() - surface.FirstUParameter()) * (high - low)
+        for g in groups:
+            if g["hole"] == hole and abs(g["r"] - cylinder.Radius()) < 1e-4 and math.dist(g["foot"], foot) < 1e-4 \
+                    and math.dist(g["axis"], direction) < 1e-6:
+                g["pieces"].append(piece)
+                break
+        else:
+            groups.append({"hole": hole, "r": cylinder.Radius(), "foot": foot, "axis": direction, "pieces": [piece]})
+    found = []
+    for g in groups:
+        runs = []
+        for low, high, area in sorted(g["pieces"]):
+            if runs and low <= runs[-1][1] + 1e-4:
+                runs[-1][1] = max(runs[-1][1], high)
+                runs[-1][2] += area
+            else:
+                runs.append([low, high, area])
+        for low, high, area in runs:
+            if high - low > 1e-6:
+                middle = (low + high) / 2
+                found.append({"d": 2 * g["r"], "hole": g["hole"], "length": high - low, "axis": g["axis"],
+                              "at": [f + middle * d for f, d in zip(g["foot"], g["axis"])],
+                              "turn": min(1.0, area / (2 * math.pi * (high - low)))})
+    found.sort(key=lambda c: (-c["turn"], c["hole"], c["d"], c["at"]))
+    return found
+
+
 def measure(job, blobs):
     import build123d as b
     from OCP.BRep import BRep_Builder
@@ -241,7 +291,7 @@ def measure(job, blobs):
             "size": size, "min": [box.min.X, box.min.Y, box.min.Z], "volume": volume,
             "center": [sum(getattr(s.center(), a) * s.volume for s in solids) / volume for a in "XYZ"],
             "mass": volume * 1e-9 * material["density"], "solids": len(solids), "faces": len(shape.faces()),
-            "valid": bool(shape.is_valid), "triangles": len(triangles)})
+            "valid": bool(shape.is_valid), "triangles": len(triangles), "cylinders": cylinders(shape)[:MAX_CYLINDERS]})
         files += [shapes.glb_bytes(points @ shapes.TURN.T / 1000, normals @ shapes.TURN.T, triangles, material), step.getvalue()]
     return {"parts": parts}, files
 

@@ -16,6 +16,7 @@ from .sandbox import SandboxError
 
 MAX_CODE = 64 * 1024
 MAX_PARTS = 64
+MAX_CYLINDERS = 200
 MAX_SHAPES = 64 * 1024 * 1024    # コードが返す形（BREP）の合計
 MAX_FILES = 256 * 1024 * 1024    # .glb と STEP の合計
 MAX_LOG = 1024 * 1024
@@ -37,6 +38,12 @@ def _number(value):
 
 def _vector(value):
     return isinstance(value, list) and len(value) == 3 and all(map(_number, value))
+
+
+def _cylinder(value):
+    return (isinstance(value, dict) and set(value) == {"d", "hole", "length", "axis", "at", "turn"}
+            and type(value["hole"]) is bool and _vector(value["axis"]) and _vector(value["at"])
+            and all(_number(value[k]) and value[k] >= 0 for k in ("d", "length", "turn")))
 
 
 def _need(ok, what):
@@ -121,10 +128,11 @@ def build_code(sandbox, code, params=None, material="steel", timeout=60, checked
     for i, (name, m) in enumerate(zip(names, parts)):
         _need(isinstance(m, dict) and all(_vector(m.get(k)) for k in ("size", "min", "center"))
               and all(_number(m.get(k)) and m[k] > 0 for k in ("volume", "mass", "solids", "faces", "triangles"))
-              and type(m.get("valid")) is bool, "計測値")
+              and type(m.get("valid")) is bool and isinstance(m.get("cylinders"), list)
+              and len(m["cylinders"]) <= MAX_CYLINDERS and all(map(_cylinder, m["cylinders"])), "計測値")
         glb, step = files[2 * i:2 * i + 2]
         _check_glb(glb)
         _need(step.startswith(b"ISO-10303-21;"), "STEP の形式")
         result.append({"name": name, "glb": glb, "step": step, **{k: m[k] for k in (
-            "size", "min", "center", "volume", "mass", "solids", "faces", "triangles", "valid")}})
+            "size", "min", "center", "volume", "mass", "solids", "faces", "triangles", "valid", "cylinders")}})
     return {"params": used, "frames": frames, "parts": result, "attempts": attempts}

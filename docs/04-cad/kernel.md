@@ -60,7 +60,7 @@ def build(p):
 
 同梱の部品は、別プロセスで作り、計測・照合して .glb と STEP を書き出す（`rocky/shapes.py`・`worker.py`・`kernel.py`）。
 
-LLMが書くコードには別の実行口がある。`rocky/code_build.py` の `build_code(sandbox, code, params, material)` が、上の 1〜3 と 5 の一部を行い、部品ごとの計測値・.glb・STEP を返す。失敗は `CodeError` で、行番号と理由が付く。画面や API からはまだ呼べない。足りないのは、慣性・円筒面・干渉の計測、期待値との照合、エラーと計測値を返して直させる往復、版の保存、関節の書き出し。
+LLMが書くコードには別の実行口がある。`rocky/code_build.py` の `build_code(sandbox, code, params, material)` が、上の 1〜3 と 5 の一部を行い、部品ごとの計測値・.glb・STEP を返す。失敗は `CodeError` で、行番号と理由が付く。画面や API からはまだ呼べない。円筒の面は、軸と径が同じでつながった物をまとめ、穴か外側か、径、位置、長さ、一周のうちの割合を返す。期待値との照合と、直させる往復は `rocky/plan.py`・`design.py` が行う（[流れ](../03-ai-agent/agent.md)）。足りないのは、慣性・干渉の計測、版の保存、関節の書き出し。
 
 手元の Windows での実測：初回だけ隔離の用意と確認に約 10 秒、そのあとは 1 件約 5 秒（ほとんどがプロセスの起動と build123d の読み込み。次の分を先に起こして縮めている）。待たせている分は、10 分使わなければ終わらせる。
 
