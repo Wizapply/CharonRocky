@@ -12,6 +12,7 @@ from . import API_VERSION, __version__, catalog
 from .config import ROOT
 from .core_link import CoreError, CoreLink
 from .kernel import BuildError
+from .request import suggest
 from .store import Conflict
 
 WEB = ROOT / "web"
@@ -165,6 +166,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._file(s.kernel.folder(m[1]) / "part.glb")
         elif path == "build":
             return self._json(s.kernel.build(body))
+        elif path == "suggest":
+            return self._json(suggest(body.get("text")))
         elif path == "settings":
             return self._json({"coreUrl": s.settings.set_core_url(body.get("coreUrl", ""))})
         elif m := re.fullmatch(r"designs/([^/]+)/versions", path):
@@ -183,5 +186,9 @@ class Handler(BaseHTTPRequestHandler):
             if not (isinstance(pos, list) and len(pos) == 3 and all(
                     isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and abs(v) <= 1000 for v in pos)):
                 raise ValueError("位置は X・Y・Z を ±1000 m の数で入れてください")
-            return self._json(core.place(name, version, build, glb, pos, body.get("fixed") is True))
+            replace = body.get("replace", [])
+            if not (isinstance(replace, list) and len(replace) <= 64 and all(
+                    isinstance(n, str) and 0 < len(n) <= 200 for n in replace)):
+                raise ValueError("入れ替える箱の名前が正しくありません")
+            return self._json(core.place(name, version, build, glb, pos, body.get("fixed") is True, replace))
         raise HttpError(404, "ありません")

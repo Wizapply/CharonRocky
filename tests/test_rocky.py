@@ -2,6 +2,7 @@ import http.client
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -9,6 +10,7 @@ from rocky import catalog
 from rocky.config import Settings, normalize_core_url
 from rocky.core_link import CoreError, CoreLink
 from rocky.kernel import BuildError, Kernel
+from rocky.request import suggest
 from rocky.server import RockyServer
 from rocky.store import Conflict, Store
 
@@ -160,6 +162,61 @@ def test_place_sends_the_revision_and_reports_refusals(core):
         link.place("w1", 1, BUILD, b"glb", (0, 0, 0), True)
 
 
+def test_place_swaps_placeholder_boxes_only_when_core_can(core):
+    link = CoreLink(f"http://127.0.0.1:{core.server_port}")
+    with pytest.raises(CoreError, match="入れ替え"):  # 古い Core は replace を無視して足してしまう
+        link.place("w1", 1, BUILD, b"glb", (0, 0, 0), False, ["歯車 &1"])
+    assert core.posts == []
+    core.info["replace"] = True
+    assert link.place("w1", 1, BUILD, b"glb", (9, 9, 9), True, ["歯車 &1", "b"])["name"] == "歯車 &1、b"
+    path, match, body = core.posts[-1]
+    assert parse_qs(urlsplit(path).query) == {"replace": ["歯車 &1", "b"]} and match == '"r1"'
+    assert b'pos="0 0.002 0"' in body and b"trimesh" not in body and b"fixed" not in body
+
+
+# (依頼文, 部品, 読み取るはずの寸法)。寸法は書いてある物を全部並べる。
+REQUESTS = [
+    ("spur gear, module 2, 20 teeth, 10 mm wide, steel", "spur_gear", {"module": 2, "teeth": 20, "thickness": 10}),
+    ("平歯車、モジュール２、２０歯、歯幅10mm、軸穴φ8、鋼", "spur_gear", {"module": 2, "teeth": 20, "thickness": 10, "bore": 8}),
+    ("Spur gear with 8 mm bore 12 mm wide, m=1.5, 24-teeth", "spur_gear", {"module": 1.5, "teeth": 24, "thickness": 12, "bore": 8}),
+    ("モーター軸用の歯車 歯数30 モジュール1 厚さ1cm 6mmの軸穴 POM製", "spur_gear", {"module": 1, "teeth": 30, "thickness": 10, "bore": 6}),
+    ("アルミの穴あき板 100×60×8 mm、穴径6.6mm、穴4つ", "plate", {"width": 100, "depth": 60, "thickness": 8, "hole": 6.6, "nx": 2, "ny": 2}),
+    ("plate 120 mm wide, 80 mm deep, 5 mm thick, 6 holes, corner radius 3", "plate",
+     {"width": 120, "depth": 80, "thickness": 5, "nx": 3, "ny": 2, "corner": 3}),
+    ("板 幅80 奥行50 厚さ5 穴なし", "plate", {"width": 80, "depth": 50, "thickness": 5, "nx": 0, "ny": 0}),
+    ("軸受用のL字ブラケット 幅40mm 厚さ5mm 穴径6mm", "bracket", {"width": 40, "thickness": 5, "hole": 6}),
+    ("直径10mm、長さ100mmの軸", "shaft", {"d1": 10, "d2": 10, "l1": 50, "l2": 50}),
+    ("steel shaft, 0.012 m diameter, 80 mm long", "shaft", {"d1": 12, "d2": 12, "l1": 40, "l2": 40}),
+    ("六角穴付きボルト M6x20", "cap_screw", {"size": "M6-1", "length": 20}),
+    ("socket head cap screw M8 x 1.25 x 30", "cap_screw", {"size": "M8-1.25", "length": 30}),
+    ("M10ナット", "hex_nut", {"size": "M10-1.5"}),
+    ("M6ボルト用の平座金", "washer", {"size": "M6"}),
+    ("深溝玉軸受 6200ZZ", "bearing", {"size": "6200"}),
+    ("bearing 10x30x9 mm", "bearing", {"size": "6200"}),
+    ("plate 90x45x6mm with 3.4 mm holes", "plate", {"width": 90, "depth": 45, "thickness": 6, "hole": 3.4}),
+]
+
+
+@pytest.mark.parametrize("text,part,given", REQUESTS, ids=[r[0][:24] for r in REQUESTS])
+def test_requests_are_read_without_losing_a_number(text, part, given):
+    r = suggest(text)
+    assert r["part"] == part
+    assert {k: v for k, v in r["params"].items() if k in given} == given
+    assert len(r["read"]) == len(given) + (r["read"][0].startswith("材質"))  # 書いていない寸法を「読んだ」と言わない
+    assert not [n for n in r["notes"] if "読み取っていない" in n or "作れません" in n], r["notes"]
+    catalog.normalize({k: r[k] for k in ("part", "material", "params")})
+
+
+@pytest.mark.parametrize("text,word", [
+    ("木製の椅子", "当てはまりません"), ("かさ歯車 モジュール2", "まだ作れません"), ("六角ボルト M8x30", "まだ作れません"),
+    ("歯車と軸のセット", "決められません"), ("平歯車 外径44 モジュール2", "読み取っていない数があります: 44"),
+    ("平歯車 歯数500", "歯数は 12〜120"), ("M7ナット", "M7 は作れません"), ("ステンレスの平歯車 モジュール1", "登録がありません"),
+    ("板 穴7個", "穴 7 個"), ("段付き軸 太い側の径12 細い側の径8 全長60", "段の位置"), ("ナット M6x0.75", "ピッチ 0.75"),
+])
+def test_what_cannot_be_read_is_said(text, word):
+    assert word in " / ".join(suggest(text)["notes"])
+
+
 @pytest.mark.parametrize("change", [{"mode": "simulate"}, {"api": 2}, {"sceneVersion": 5}, {"app": "x"}, {"assetEdit": True},
                                     {"editorPage": False}])
 def test_place_writes_nothing_when_core_cannot_take_it(core, change):
@@ -195,6 +252,9 @@ def test_http_design_flow_without_core(rocky):
     assert call(rocky, "POST", "/api/designs/w/versions", {"base": 0, "key": build["key"]})[0] == 409
     assert call(rocky, "GET", "/api/designs/w/v1/part.step")[1].startswith(b"ISO-10303")
     assert call(rocky, "GET", "/api/status")[1]["core"]["online"] is False
+    assert call(rocky, "POST", "/api/suggest", {"text": "M6 washer"})[1]["part"] == "washer"
+    assert call(rocky, "POST", "/api/suggest", {"text": ""})[0] == 400
+    assert call(rocky, "POST", "/api/designs/w/v1/place", {"replace": "box"})[0] == 400
     status, reply = call(rocky, "POST", "/api/designs/w/v1/place", {})
     assert status == 502 and "Core" in reply["error"]
 

@@ -49,6 +49,11 @@
     </div>
 
     <div id="paneEditor" class="sbPane" hidden>
+      <section class="sbSec" id="secRequest" hidden>
+        <div class="sbSecHead"><span>Core からの依頼</span><button id="requestClose" title="この依頼を閉じる">✕</button></div>
+        <div id="requestText"></div>
+        <div id="requestInfo" role="status"></div>
+      </section>
       <div id="inspectEmpty" class="edHint">下の Assets から部品をダブルクリックすると、ここで寸法を変えられます。</div>
       <section class="sbSec" id="secPart" hidden>
         <div class="sbSecHead" id="partTitle"></div>
@@ -146,6 +151,10 @@
   <form method="dialog">
     <strong>Core へ配置</strong>
     <p id="placeText"></p>
+    <div id="replaceRow" hidden>
+      <label class="rkCheck"><input id="preplace" type="checkbox"> <span id="replaceText"></span></label>
+      <p class="edHint">名前・向き・固定・ジョイントは箱のものを引き継ぎます。向きが合わなければ、配置の後に Core で回してください。</p>
+    </div>
     <div class="edGrid">
       <label>X (m)<input id="px" class="num" type="number" step="0.05" value="0" required></label>
       <label>高さ (m)<input id="py" class="num" type="number" step="0.05" value="0" required></label>

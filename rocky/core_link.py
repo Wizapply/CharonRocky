@@ -7,7 +7,7 @@ import json
 import re
 import urllib.error
 import urllib.request
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 from xml.sax.saxutils import quoteattr
 
 API_VERSION = 1
@@ -82,7 +82,8 @@ class CoreLink:
         except CoreError as e:
             return {"url": self.base, "online": False, "error": str(e)}
         return {"url": self.base, "online": True, "page": prefix + "/", "version": info.get("version", ""),
-                "scene": info.get("scene", ""), "mode": info.get("mode", ""), "assetEdit": bool(info.get("assetEdit"))}
+                "scene": info.get("scene", ""), "mode": info.get("mode", ""), "assetEdit": bool(info.get("assetEdit")),
+                "replace": info.get("replace") is True}
 
     def _upload(self, prefix, name, body, kind):
         status, _, data = _call(f"{prefix}/upload?name={quote(name)}", body,
@@ -94,9 +95,16 @@ class CoreLink:
             return reply["file"], False
         raise CoreError(f"{kind}を Core に置けませんでした: {reply.get('error', status)}")
 
-    def place(self, design, version, build, glb, position, fixed):
-        """今のシーンへ 1 個足す。Core が適用し終えた結果だけを成功とする。"""
+    def place(self, design, version, build, glb, position, fixed, replace=()):
+        """今のシーンへ 1 個足す。Core が適用し終えた結果だけを成功とする。
+
+        replace（箱の名前）があれば、足す代わりに、その仮の箱の形を入れ替える。置く場所と
+        固定は箱のものを Core が引き継ぐ。
+        """
         prefix, info = self._editor()
+        # 対応していない Core は replace を読まずに部品を足してしまうので、送らない。
+        if replace and info.get("replace") is not True:
+            raise CoreError("この Core は仮の箱の入れ替えに対応していません。Core を新しくしてください")
         if info.get("mode") != "editor":
             raise CoreError("Core がシミュレート中です。Core をエディタに切り替えてから配置してください")
         if info.get("assetEdit"):
@@ -109,8 +117,11 @@ class CoreLink:
         mesh = mesh_name(design, version, build)
         file, _ = self._upload(prefix, mesh + ".glb", glb, "モデル")
         name = _free_name(f"{design}_v{version}", scene.decode("utf-8", "replace"))
+        if replace:
+            position, fixed = (0, 0, 0), False  # 箱の底の中心から見た位置
         xml = scene_xml(name, mesh, file, build, position, fixed)
-        status, _, data = _call(prefix + "/append", xml.encode(), {"Content-Type": "text/xml", "If-Match": revision},
+        query = "?" + urlencode([("replace", n) for n in replace]) if replace else ""
+        status, _, data = _call(prefix + "/append" + query, xml.encode(), {"Content-Type": "text/xml", "If-Match": revision},
                                 timeout=60)
         reply = _json(data)
         if status != 200 or not reply.get("ok"):
@@ -118,7 +129,7 @@ class CoreLink:
         warnings = [str(w) for w in reply.get("warnings", [])]
         if not fixed and build["radius"] < SMALL:
             warnings.append("小さい部品は傾いたまま止まることがあります。その場合は Core の ⚙ ワールド でスリープを切ってください")
-        return {"name": name, "scene": info.get("scene", ""), "warnings": warnings}
+        return {"name": "、".join(replace) or name, "scene": info.get("scene", ""), "warnings": warnings}
 
     def export_scene(self, design, version, build, glb):
         """部品 1 個だけの独立したシーンを置く。開いているシーンには触らない。"""

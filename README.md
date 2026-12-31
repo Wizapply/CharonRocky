@@ -31,7 +31,7 @@ Windows は `start.bat`、Linux は `sh start.sh`。ブラウザで <http://127.
 3. 「💾 保存」で新しい版になる。前の版は残り、Versions から戻せる。
 4. 「📥 Core へ配置」で、Core で開いているシーンに置く。
 
-Core は別に起動しておく（既定 <http://127.0.0.1:8080/>。エディタモードにする）。Core の画面の「⚙ Rocky」からも行き来できる。Core が無くても、設計・保存・STEP の書き出しはできる。
+Core は別に起動しておく（既定 <http://127.0.0.1:8080/>。エディタモードにする）。Core の画面の「⚙ Rocky」からも行き来できる。Core の AI が仮の箱を置いたときは、会話の「⚙ Rocky で作る」から依頼の寸法で始められ、配置すると箱と入れ替わる。Core が無くても、設計・保存・STEP の書き出しはできる。
 
 | 変えたいもの | 方法 |
 |---|---|
@@ -57,6 +57,7 @@ Core は不要。全部品・全サイズの寸法、保存の競合、Core が�
 | `rocky/shapes.py`・`worker.py` | 形を作る（build123d / bd_warehouse）。別プロセスで動く |
 | `rocky/kernel.py` | ワーカーの起動・時間切れ・作り置き |
 | `rocky/store.py` | 設計と版の保存 |
+| `rocky/request.py` | Core の AI の依頼文から部品と寸法を読み取る（LLM は使わない） |
 | `rocky/core_link.py` | Core との接続（Core の口に触れるのはここだけ） |
 | `rocky/server.py`・`web/` | 画面と API |
 

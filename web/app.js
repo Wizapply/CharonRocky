@@ -17,6 +17,7 @@ let building = 0;     // 最後に頼んだ組み立ての番号
 let buildTimer = 0;
 let busy = false;     // 保存・配置の最中
 let viewer = null;
+let request = null;   // Core の AI からの依頼 { text, boxes, read, assumed, notes }
 
 async function api(path, body) {
   let r;
@@ -119,6 +120,16 @@ function renderInspector() {
   }));
 }
 
+function renderRequest() {
+  $('secRequest').hidden = !request;
+  if (!request) return;
+  $('requestText').textContent = '「' + request.text + '」';
+  const line = (label, list, cls) => list?.length ? [el('div', { className: cls || '' }, el('b', { textContent: label }), list.join('、'))] : [];
+  $('requestInfo').replaceChildren(...line('読み取り: ', request.read), ...line('標準のまま: ', request.assumed, 'rkWarn'),
+    ...(request.notes || []).map((n) => el('div', { className: 'rkWarn', textContent: '⚠ ' + n })),
+    ...line('入れ替える仮の箱: ', request.boxes));
+}
+
 function renderBuild() {
   const b = build;
   const line = (k, v) => el('div', {}, el('span', { textContent: k }), el('span', { textContent: v }));
@@ -187,6 +198,14 @@ async function rebuild(keepView) {
 }
 
 // ---- 設計 ------------------------------------------------------------------
+// 開いている版と Core からの依頼を住所に残す（読み直しても続けられる）。
+function setHash() {
+  const q = new URLSearchParams();
+  if (draft?.shown) { q.set('design', draft.name); q.set('v', draft.shown); }
+  if (request) { q.set('request', request.text); for (const b of request.boxes) q.append('box', b); }
+  history.replaceState(null, '', q.size ? '#' + q : location.pathname);
+}
+
 async function mayLeave() {
   return !dirty() || await uiConfirm('保存していない変更があります。捨てて別の部品を開きますか？');
 }
@@ -201,15 +220,16 @@ function setDraft(next, keepView) {
   return rebuild(keepView);
 }
 
-async function newDesign(id) {
-  if (busy || !await mayLeave()) return;
+async function newDesign(id, given) {  // given = 依頼から読み取った { material, params }
+  if (busy || !given && !await mayLeave()) return;
   const part = partOf(id);
   let n = 1;
   while (designs.some((d) => d.name === id + n)) n++;
   showTab('Editor');
-  history.replaceState(null, '', location.pathname);
-  await setDraft({ name: id + n, base: 0, shown: 0, versions: [], part: id, material: part.material,
-    params: Object.fromEntries(part.params.map((p) => [p.key, p.default])) });
+  const built = setDraft({ name: id + n, base: 0, shown: 0, versions: [], part: id, material: given?.material || part.material,
+    params: { ...Object.fromEntries(part.params.map((p) => [p.key, p.default])), ...given?.params } });
+  setHash();
+  await built;
 }
 
 async function openDesign(name, version, force) {
@@ -219,8 +239,9 @@ async function openDesign(name, version, force) {
     const v = version || d.versions.length;
     const { spec } = await api('designs/' + encodeURIComponent(name) + '/v' + v);
     const keep = !!draft && draft.name === name;
-    history.replaceState(null, '', '#design=' + encodeURIComponent(name) + '&v=' + v);
-    await setDraft({ name, base: d.versions.length, shown: v, versions: d.versions, saved: structuredClone(spec), ...structuredClone(spec) }, keep);
+    const built = setDraft({ name, base: d.versions.length, shown: v, versions: d.versions, saved: structuredClone(spec), ...structuredClone(spec) }, keep);
+    setHash();
+    await built;
   } catch (e) { say(name + ' を開けません: ' + e.message, true); }
 }
 
@@ -265,23 +286,44 @@ async function poll() {
 async function place() {
   const target = { name: draft.name, version: draft.shown };
   $('placeText').textContent = target.name + ' v' + target.version + ' を、Core で開いているシーン「' + (core.scene || '無題') + '」に置きます。';
+  const boxes = request?.boxes || [];
+  $('replaceRow').hidden = !boxes.length;
+  $('replaceText').textContent = '仮の箱「' + boxes.join('」「') + '」と入れ替える' + (core.replace ? '' : '（この Core は対応していません）');
+  $('preplace').disabled = !core.replace;
+  $('preplace').checked = boxes.length > 0 && !!core.replace;
+  $('preplace').onchange = () => { for (const id of ['px', 'py', 'pz', 'pfixed']) $(id).disabled = $('preplace').checked; };
+  $('preplace').onchange();
   const dialog = $('placeDialog');
   dialog.returnValue = '';
   dialog.showModal();
   await new Promise((done) => dialog.addEventListener('close', done, { once: true }));
   if (dialog.returnValue !== 'ok') return;
+  if ($('preplace').checked) {
+    if (await send(target, 'place', { replace: boxes }, (r) => 'Core の仮の箱 ' + r.name + ' を部品に入れ替えました（Core での保存はまだです）' + warned(r))) closeRequest();
+    return;
+  }
   await send(target, 'place', { position: ['px', 'py', 'pz'].map((id) => $(id).valueAsNumber), fixed: $('pfixed').checked },
-    (r) => 'Core のシーンに ' + r.name + ' を配置しました（Core での保存はまだです）' + (r.warnings.length ? '。警告: ' + r.warnings.join(' / ') : ''));
+    (r) => 'Core のシーンに ' + r.name + ' を配置しました（Core での保存はまだです）' + warned(r));
+}
+
+const warned = (r) => r.warnings.length ? '。警告: ' + r.warnings.join(' / ') : '';
+
+function closeRequest() {
+  request = null;
+  renderRequest();
+  setHash();
 }
 
 async function send(target, action, body, done) {
   busy = true;
   renderHead();
   say('Core へ送っています…');
-  try { say(done(await api('designs/' + encodeURIComponent(target.name) + '/v' + target.version + '/' + action, body))); }
+  let ok = false;
+  try { say(done(await api('designs/' + encodeURIComponent(target.name) + '/v' + target.version + '/' + action, body))); ok = true; }
   catch (e) { say(e.message, true); }
   busy = false;
   renderHead();
+  return ok;
 }
 
 // ---- Assets -----------------------------------------------------------------
@@ -343,6 +385,7 @@ function bind() {
   $('asSearch').oninput = renderAssets;
   $('name').oninput = () => { draft.name = $('name').value.trim(); renderHead(); };
   $('material').onchange = () => { draft.material = $('material').value; build = null; renderHead(); rebuild(true); };
+  $('requestClose').onclick = closeRequest;
   $('save').onclick = save;
   $('place').onclick = place;
   $('step').onclick = () => { location.href = 'api/designs/' + encodeURIComponent(draft.name) + '/v' + draft.shown + '/part.step'; };
@@ -372,10 +415,26 @@ function bind() {
   addEventListener('hashchange', openHash);
 }
 
-// Core の「⚙ Rocky」から #design=<名前>&v=<版> で開かれる。
+// Core の「⚙ Rocky」から #design=<名前>&v=<版>、「⚙ Rocky で作る」から
+// #request=<作ってほしい物>&box=<仮の箱の名前> で開かれる。
 async function openHash() {
   const q = new URLSearchParams(location.hash.slice(1));
-  if (q.get('design')) await openDesign(q.get('design'), Number(q.get('v')) || undefined);
+  const text = (q.get('request') || '').trim();
+  if (busy || (text || q.get('design')) && !await mayLeave()) { setHash(); return; }
+  if (text) {
+    request = { text, boxes: q.getAll('box').filter(Boolean) };
+    let hint = {};
+    try { hint = await api('suggest', { text }); }
+    catch (e) { hint = { notes: [e.message] }; }
+    request = { ...request, read: hint.read, assumed: hint.assumed, notes: hint.notes };
+    renderRequest();
+    showTab('Editor');
+    if (!q.get('design')) {
+      if (hint.part) await newDesign(hint.part, hint);
+      return;
+    }
+  }
+  if (q.get('design')) await openDesign(q.get('design'), Number(q.get('v')) || undefined, true);
 }
 
 async function main() {
