@@ -1,6 +1,6 @@
 # 試験表
 
-T028 は合格、T005・T006・T017 は部品を作る往復について合格（`tests/test_design.py`、模擬の AI）。T025、T026 は Windows で合格、T027 は体積だけ合格（`tests/test_sandbox.py`）。Linux は未実施。ほかに一部だけ済んだ物は[進捗](../13-progress/status.md)に記し、残りは **未実施**。システムの正しさを見る表で、AIの設計の出来は[評価課題](benchmark.md)で測る。合成シーンと模擬LLMを基本にする。実LLMの評価は費用・送信許可・接続先を明記した別試験とする。
+T028 は合格、T005・T006・T017 は部品を作る往復について合格（`tests/test_design.py`、模擬の AI）。T025、T026 は Windows で合格、T027 も合格（`tests/test_sandbox.py`。穴の位置は `python -m bench E01 E11`）。Linux は未実施。ほかに一部だけ済んだ物は[進捗](../13-progress/status.md)に記し、残りは **未実施**。システムの正しさを見る表で、AIの設計の出来は[評価課題](benchmark.md)で測る。合成シーンと模擬LLMを基本にする。実LLMの評価は費用・送信許可・接続先を明記した別試験とする。
 
 | ID | 操作・入力 | 合格条件 |
 |---|---|---|

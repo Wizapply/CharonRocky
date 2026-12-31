@@ -77,6 +77,8 @@ API_EXAMPLES = [
     ("折れ線から面を作って押し出す", "extrude(make_face(Polyline((0, 0), (20, 0), (0, 10), close=True)), 5)"),
     ("XZ 面に描いて Z 軸まわりに回す。描く点は (X, Z)",
      "revolve(Plane.XZ * make_face(Polyline((5, 0), (10, 0), (10, 4), (7, 8), (5, 8), close=True)), Axis.Z)"),
+    ("離れた所の、X を向いた面に描いて押し出す。Pos(...) * Plane.YZ * 図形 と書くと違う場所にできるので、面の位置は Plane に書く",
+     "extrude(Plane((30, 0, 0), z_dir=(1, 0, 0)) * Circle(4), 10)"),
     ("上の面を開けて、内側へ肉厚 1.5 を残す", "offset(Box(30, 20, 10), -1.5, openings=Box(30, 20, 10).faces().sort_by(Axis.Z)[-1])"),
     ("縦の辺を丸める", "fillet(Box(30, 20, 10).edges().filter_by(Axis.Z), 3)"),
     ("線に沿って断面を伸ばす", "sweep(Plane.YZ * Circle(2), Polyline((0, 0, 0), (20, 0, 0)))"),

@@ -46,6 +46,11 @@ def _cylinder(value):
             and all(_number(value[k]) and value[k] >= 0 for k in ("d", "length", "turn")))
 
 
+def _runs(value):
+    return isinstance(value, list) and len(value) <= 1000 and all(
+        isinstance(r, list) and len(r) == 2 and all(map(_number, r)) for r in value)
+
+
 def _need(ok, what):
     if not ok:
         raise CodeError(f"結果を受け取れません: {what}")
@@ -95,10 +100,11 @@ def _check_glb(data):
     _need(ok, ".glb の中身")
 
 
-def build_code(sandbox, code, params=None, material="steel", timeout=60, checked=True):
+def build_code(sandbox, code, params=None, material="steel", timeout=60, checked=True, probes=()):
     """{"params", "frames", "parts": [{"name", "glb", "step", 計測値…}], "attempts"}。
 
     失敗は CodeError（コードを直せばよい）か SandboxError（この PC では動かせない）。
+    probes は、形に通して中身のある区間を測る線と円（code_worker.probe_shape）。どの部品にも同じ物を通す。
     checked=False は構文検査を外す。隔離だけで守れているかの試験に使う。
     """
     params = params or {}
@@ -121,7 +127,7 @@ def build_code(sandbox, code, params=None, material="steel", timeout=60, checked
         _NAME.match(k) and isinstance(f, dict) and set(f) == {"at", "axis"} and _vector(f["at"]) and _vector(f["axis"])
         for k, f in frames.items()), "基準の位置")
 
-    measured, files, _ = _ask(sandbox, {"do": "measure", "material": material}, shapes, timeout, MAX_FILES)
+    measured, files, _ = _ask(sandbox, {"do": "measure", "material": material, "probes": list(probes)}, shapes, timeout, MAX_FILES)
     parts = measured.get("parts")
     _need(isinstance(parts, list) and len(parts) == len(names) and len(files) == 2 * len(names), "計測値の数")
     result = []
@@ -129,10 +135,11 @@ def build_code(sandbox, code, params=None, material="steel", timeout=60, checked
         _need(isinstance(m, dict) and all(_vector(m.get(k)) for k in ("size", "min", "center"))
               and all(_number(m.get(k)) and m[k] > 0 for k in ("volume", "mass", "solids", "faces", "triangles"))
               and type(m.get("valid")) is bool and isinstance(m.get("cylinders"), list)
-              and len(m["cylinders"]) <= MAX_CYLINDERS and all(map(_cylinder, m["cylinders"])), "計測値")
+              and len(m["cylinders"]) <= MAX_CYLINDERS and all(map(_cylinder, m["cylinders"]))
+              and isinstance(m.get("probes"), list) and len(m["probes"]) == len(probes) and all(map(_runs, m["probes"])), "計測値")
         glb, step = files[2 * i:2 * i + 2]
         _check_glb(glb)
         _need(step.startswith(b"ISO-10303-21;"), "STEP の形式")
         result.append({"name": name, "glb": glb, "step": step, **{k: m[k] for k in (
-            "size", "min", "center", "volume", "mass", "solids", "faces", "triangles", "valid", "cylinders")}})
+            "size", "min", "center", "volume", "mass", "solids", "faces", "triangles", "valid", "cylinders", "probes")}})
     return {"params": used, "frames": frames, "parts": result, "attempts": attempts}

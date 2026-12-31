@@ -66,7 +66,7 @@ Rocky の画面は同じ PC の中からだけ開ける。
 .venv\Scripts\python -m pytest
 ```
 
-Core は不要。全部品・全サイズの寸法、保存の競合、Core が断ったときの扱い、書かれたコードが隔離から出られないことなどを確かめる（約 8 分。`-k "not sandbox and not design"` なら約 20 秒）。
+Core は不要。全部品・全サイズの寸法、保存の競合、Core が断ったときの扱い、書かれたコードが隔離から出られないことなどを確かめる（約 9 分。`-k "not sandbox and not design and not bench"` なら約 20 秒）。
 
 ### 書かれたコードの隔離
 
@@ -89,6 +89,7 @@ AI が書いたコードを動かすための隔離が、この PC で効くか�
 | `rocky/design.py`・`plan.py`・`prompt.py` | AI に計画とコードを書かせ、測って直させる往復、期待値との照合、指示文（画面には未接続） |
 | `rocky/code_build.py`・`code_worker.py`・`wire.py` | 書かれたコードを隔離の中で動かし、測り、結果を検査する |
 | `rocky/sandbox.py`・`sandbox_win.py` | 隔離したプロセスの用意と、効いているかの確認 |
+| `bench/` | AI の設計力を測る課題と採点（開発用）。`python -m bench` で採点の正しさを確かめる |
 | `rocky/store.py` | 設計と版の保存 |
 | `rocky/request.py` | Core の AI の依頼文から部品と寸法を読み取る（LLM は使わない） |
 | `rocky/core_link.py` | Core との接続（Core の口に触れるのはここだけ） |

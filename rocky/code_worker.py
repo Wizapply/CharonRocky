@@ -259,6 +259,54 @@ def cylinders(shape):
     return found
 
 
+def probe_shape(shape, base, probe):
+    """線や円を形に通し、中身のある区間を [[始め, 終わり], …] で返す。溝、肉厚、歯のように面の種類では測れない所に使う。
+
+    {"line": [始点, 終点]} は始点からの距離 (mm)、{"circle": [中心, 半径]}（Z まわり）は +X からの角度（度）。
+    座標は、外形の箱の底面の中心から測る。
+    """
+    import build123d as b
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Common
+
+    def place(p):
+        return b.Vector(*(q + o for q, o in zip(p, base)))
+    if "line" in probe:
+        start, end = map(place, probe["line"])
+        path, full = b.Edge.make_line(start, end), (end - start).length
+        way = (end - start).normalized()
+
+        def where(point):
+            return (point - start).dot(way)
+    else:
+        center, full = place(probe["circle"][0]), 360.0
+        path = b.Edge.make_circle(probe["circle"][1], b.Plane(center))
+
+        def where(point):
+            return math.degrees(math.atan2(point.Y - center.Y, point.X - center.X)) % 360
+    common = BRepAlgoAPI_Common(path.wrapped, shape.wrapped)
+    if not common.IsDone():
+        raise CodeError("形に線を通して測れませんでした")
+    runs = []
+    for edge in b.Compound.cast(common.Shape()).edges():
+        low, high = sorted((where(edge.position_at(0)), where(edge.position_at(1))))
+        if "circle" in probe:
+            middle = where(edge.position_at(0.5))
+            if edge.length > math.radians(359.999) * probe["circle"][1]:
+                low, high = 0.0, 360.0
+            elif not low < middle < high:  # +X をまたぐ
+                low, high = high, low + 360
+        runs.append([low, high])
+    merged = []
+    for low, high in sorted(runs):
+        if merged and low <= merged[-1][1] + 1e-6:
+            merged[-1][1] = max(merged[-1][1], high)
+        else:
+            merged.append([low, high])
+    if "circle" in probe and len(merged) > 1 and merged[-1][1] >= full + merged[0][0] - 1e-6:  # 円の始点で割れた物をつなぐ
+        merged[-1][1] = full + merged.pop(0)[1]
+    return merged
+
+
 def measure(job, blobs):
     import build123d as b
     from OCP.BRep import BRep_Builder
@@ -291,7 +339,8 @@ def measure(job, blobs):
             "size": size, "min": [box.min.X, box.min.Y, box.min.Z], "volume": volume,
             "center": [sum(getattr(s.center(), a) * s.volume for s in solids) / volume for a in "XYZ"],
             "mass": volume * 1e-9 * material["density"], "solids": len(solids), "faces": len(shape.faces()),
-            "valid": bool(shape.is_valid), "triangles": len(triangles), "cylinders": cylinders(shape)[:MAX_CYLINDERS]})
+            "valid": bool(shape.is_valid), "triangles": len(triangles), "cylinders": cylinders(shape)[:MAX_CYLINDERS],
+            "probes": [probe_shape(shape, (box.center().X, box.center().Y, box.min.Z), p) for p in job["probes"]]})
         files += [shapes.glb_bytes(points @ shapes.TURN.T / 1000, normals @ shapes.TURN.T, triangles, material), step.getvalue()]
     return {"parts": parts}, files
 
