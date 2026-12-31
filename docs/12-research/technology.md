@@ -7,7 +7,7 @@
 | [build123d](https://github.com/gumyr/build123d) | **第一候補**。厳密な形状、STEP、計測 | 生成の誤り、版上げの影響、配布サイズ、依存のライセンス |
 | [bd_warehouse](https://github.com/gumyr/bd_warehouse) | **標準部品の第一候補** | build123d の版を縛る。JISとの差、不足サイズ |
 | [CadQuery](https://github.com/CadQuery/cadquery) | 比較候補 | build123d が基準に届かない場合に評価 |
-| [Manifold](https://github.com/elalish/manifold) | 既存 meshgen が使用。見た目用に残す | 分割誤差、STEP不可 |
+| [Manifold](https://github.com/elalish/manifold) | 使わない（ADR-022）。Core の meshgen が使っていた | 分割誤差、STEP不可 |
 | [OCCT](https://github.com/Open-Cascade-SAS/OCCT) | C++直接統合は延期 | 必要になったらABI、例外条項、DLLを調査 |
 | [Replicad](https://github.com/sgenoud/replicad) | 参考 | ブラウザ側で動かす場合の候補 |
 | [SolveSpace](https://github.com/solvespace/solvespace) / [FreeCAD](https://github.com/FreeCAD/FreeCAD) | 参考 | 手描きスケッチを扱う段階で拘束ソルバーを調査 |
@@ -69,4 +69,4 @@ Windows 11、Python 3.12.10、build123d 0.15.0 を一時的な仮想環境に入
 
 ## 配布するとき
 
-採用版の固定、直接・間接依存のライセンス、再配布ファイル、告知文を記録する。Rocky 自身の `THIRD_PARTY_NOTICES.md` を作る。Core には依存を足さない。`samples/meshgen/` のコードを使う場合は、Core の MIT License の表示を残す。Core を同梱するか、利用者に用意してもらうかは配布前に決める。
+採用版の固定、直接・間接依存のライセンス、再配布ファイル、告知文を記録する。Rocky 自身の `THIRD_PARTY_NOTICES.md` を作る。Core には依存を足さない。Core の履歴にある meshgen のコードを写す場合は、Core の MIT License の表示を残す。Core を同梱するか、利用者に用意してもらうかは配布前に決める。

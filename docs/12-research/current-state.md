@@ -2,7 +2,11 @@
 
 Rocky から見た口は[Coreとの接続](../02-architecture/core-interface.md)にまとめた。ここは内部実装の記録。
 
-調査時点：2026-12-31。最新の確認は Core `125f538f60979ca12ef2f2ede801c54e9afbe656`。初回の調査は `8c4bb942` で行い、両者の差は README の5層の説明だけ。会話中の静的調査に基づく。行番号は目安。以降の改訂では識別子で再確認する。
+調査時点：2026-12-31。最新の確認は Core `125f538f60979ca12ef2f2ede801c54e9afbe656`。初回の調査は `8c4bb942` で行い、両者の差は README の5層の説明だけ。会話中の静的調査に基づく。
+
+**その後の変更**：接続の口が入り（PR #113、`12439e50`）、`a9e8c792` で Meshy 連携と `samples/meshgen/` が削除された。Core のAIは形が要る物を仮の箱で置き、Rocky を案内する。下の表のうち、Meshy と meshgen の行は削除前の記録（`3875a71f` までの履歴で読める）。`src/autogen/` は大きく書き換わったので、行番号は使わず識別子で探す。
+
+行番号は目安。以降の改訂では識別子で再確認する。
 
 | 根拠（本体相対パス） | 確認した事項 |
 |---|---|
@@ -32,7 +36,7 @@ Rocky から見た口は[Coreとの接続](../02-architecture/core-interface.md)
 
 ## 既存の流れ
 
-`web/autogen.js` → `/input` → `AutoGenComponent` → `SceneGenerator` → `EditorState::Op` → `SceneEdit` → `/scene` と `/scene.xml`。実行中の操作AIは設計編集とは別経路。再利用候補は `src/autogen/` の `AiClients`、`AiConfig`、`SceneDigest`、`SceneHistory`、`SceneLayout`、`SceneOperator`。形状生成の再利用元は `samples/meshgen/`（初版の調査で見落とし、同日の再レビューで追加）。
+`web/autogen.js` → `/input` → `AutoGenComponent` → `SceneGenerator` → `EditorState::Op` → `SceneEdit` → `/scene` と `/scene.xml`。実行中の操作AIは設計編集とは別経路。再利用候補は `src/autogen/` の `AiClients`、`AiConfig`、`SceneDigest`、`SceneHistory`、`SceneLayout`、`SceneOperator`。形状生成の再利用元としていた `samples/meshgen/` は削除された。
 
 ## 未確認事項
 

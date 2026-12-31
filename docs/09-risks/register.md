@@ -33,8 +33,8 @@
 | R027 | High | Python環境の配布負担 | 仮環境で564 MB、標準部品込みで683 MB。不要物の削減、別配布を検討。P0-07 | OPEN |
 | R028 | High | build123d の版上げとAPIの誤用 | 版を固定し、その版のAPI一覧を渡す。更新時は評価課題を再実行 | OPEN |
 | R029 | High | 評価課題への過剰適合・ぶれの見誤り | 確認用の課題を取り置き、複数回試行 | OPEN |
-| R030 | Medium | 形状生成の経路が乱立 | Meshy、meshgen、build123d の用途を分け、入口は1つにする | OPEN |
-| R031 | High | 閉ループ機構を作れない | meshgen の検査は輪を拒否。本体の関節で別途組む。T033、E19、E20 | OPEN |
+| R030 | Medium | 形状生成の経路が乱立 | Core の Meshy・meshgen は削除され、形を作るのは Rocky の build123d だけ（ADR-022）。見た目用モデルの経路を足すときは入口をそろえる | MITIGATING |
+| R031 | High | 閉ループ機構を作れない | 親子の木だけで組む設計にせず、輪は Core の関節で閉じる。T033、E19、E20 | OPEN |
 | R032 | Critical | メーカーCADの規約違反 | 収集・同梱しない。取込は利用条件を記録し、送信と書き出しを制限。提供元へ確認。T037 | OPEN |
 | R033 | High | 標準部品の寸法の取り違え | 規格名と、最大値か呼び値かを記録し、全サイズを照合。T035、T036 | OPEN |
 | R034 | High | 部品集が build123d の版を縛る | 動作を確かめた組で固定し、更新時に全件を再検査 | OPEN |
@@ -42,6 +42,6 @@
 | R036 | High | Core の命令の失敗を見逃す | `ok` を信じず、状態と文書で確かめる。T043、CR-03 | OPEN |
 | R037 | High | Core に古い形が残る | 版ごとに別名で置く。T040、CR-05 | OPEN |
 | R038 | Critical | Core の口が外部から操作される | 同じPC内だけで待ち受ける。T042、CR-06 | OPEN |
-| R039 | High | Core のAI機能と役割が重なる | 分担表を守り、変更時は両方の資料を見直す | OPEN |
+| R039 | High | Core のAI機能と役割が重なる | Core のAIは形を作らず Rocky を案内する分担になった。分担表を守り、変更時は両方の資料を見直す | MITIGATING |
 
 `OPEN` → `MITIGATING`（対策中）→ `MITIGATED`（実装済み）→ `VERIFIED`（証跡あり）。残存リスクを受け入れる `ACCEPTED` は承認者・範囲・理由・再評価条件を記録した場合に限る。試験番号は[試験表](../07-validation/tests.md)、作業番号は[工程表](../10-development/roadmap.md)を参照。
