@@ -14,9 +14,10 @@ import os
 import sys
 
 CODE_NAME = "<part>"
-MAX_CODE = 64 * 1024
-MAX_PARTS = 64
+MAX_CODE = 512 * 1024
+MAX_PARTS = 256
 MAX_CYLINDERS = 200
+CLASH = 1.0  # mm3。これより小さい重なりは、面が触れているだけとみなす
 # 検査つきのとき、コードに見せない組み込み関数。
 HIDDEN = {"open", "exec", "eval", "compile", "__import__", "input", "breakpoint", "exit", "quit", "help", "globals",
           "locals", "vars", "getattr", "setattr", "delattr", "memoryview"}
@@ -76,7 +77,7 @@ def _prepare():
     import bd_warehouse.fastener  # noqa: F401
     import bd_warehouse.gear  # noqa: F401
 
-    from . import shapes  # noqa: F401
+    from . import shapes, solid  # noqa: F401  資格を捨てた後は、もう読めない
     bd_warehouse.gear.SpurGear(module=1, tooth_count=12, pressure_angle=20, thickness=1)  # 後から読み込む部品を済ませる
 
 
@@ -137,10 +138,13 @@ def _names():
     from bd_warehouse.fastener import HexNut, PlainWasher, SocketHeadCapScrew
     from bd_warehouse.gear import SpurGear
 
+    from .solid import apply_edits
+
     def no_text(*args, **kwargs):
         raise CodeError("Text は使えません。隔離の中からは、この PC のフォントを読めません")
     standard = (SingleRowDeepGrooveBallBearing, HexNut, PlainWasher, SocketHeadCapScrew, SpurGear)
-    return {**names, **{k.__name__: k for k in standard}, "Text": no_text, "math": math, "expect": expect}
+    return {**names, **{k.__name__: k for k in standard}, "Text": no_text, "math": math, "expect": expect,
+            "apply_edits": apply_edits}
 
 
 def _watch():
@@ -196,8 +200,9 @@ def run(job):
     parts = made.get("parts") if isinstance(made, dict) else None
     if not isinstance(parts, dict) or not 1 <= len(parts) <= MAX_PARTS:
         raise CodeError(f'build(p) は {{"parts": {{名前: 形}}}} を返してください（1〜{MAX_PARTS} 個）')
+    blocks = made.get("blocks") or {}  # 画面の編集（solid.py）がまとめたブロック。定義の形は、部品の後に続けて返す
     names, blobs = [], []
-    for name, shape in parts.items():
+    for name, shape in [*parts.items(), *(pair for v in blocks.values() for pair in v["parts"].items())]:
         shape = getattr(shape, "part", shape) if isinstance(shape, b.BuildPart) else shape
         if not isinstance(shape, b.Shape) or shape.wrapped is None:
             raise CodeError(f"parts の {name} が立体ではありません（{type(shape).__name__}）")
@@ -206,7 +211,13 @@ def run(job):
         names.append(str(name))
         blobs.append(buf.getvalue())
     frames = {str(k): {"at": _vector(f["at"]), "axis": _vector(f["axis"])} for k, f in (made.get("frames") or {}).items()}
-    return {"params": params, "parts": names, "frames": frames}, blobs
+    materials = {str(k): str(v) for k, v in (made.get("materials") or {}).items()}
+    return {"params": params, "parts": names[:len(parts)], "frames": frames, "materials": materials, "blocks": _blocks(blocks, True), "groups": made.get("groups") or {}}, blobs
+
+
+def _blocks(blocks, materials=False):
+    """ブロックの定義から、形を除いた物。"""
+    return {n: {"at": v["at"], "parts": list(v["parts"]), **({"materials": v["materials"]} if materials else {})} for n, v in blocks.items()}
 
 
 # ---- 測る（別のプロセスで）----------------------------------------------------
@@ -307,42 +318,158 @@ def probe_shape(shape, base, probe):
     return merged
 
 
-def measure(job, blobs):
+def _shape(data):
     import build123d as b
     from OCP.BRep import BRep_Builder
     from OCP.BRepTools import BRepTools
     from OCP.TopoDS import TopoDS_Shape
 
+    raw = TopoDS_Shape()
+    BRepTools.Read_s(raw, io.BytesIO(data), BRep_Builder())
+    if raw.IsNull():
+        raise CodeError("形を読み取れませんでした")
+    return b.Compound.cast(raw)
+
+
+def measure_shape(shape, material, fine=True):
+    """(計測値, .glb)。fine を外すと、円筒の一覧を省く（画面で編集している間）。"""
     from . import catalog, shapes
 
-    material = catalog.MATERIALS[job["material"]]
-    parts, files = [], []
-    for data in blobs:
-        raw = TopoDS_Shape()
-        BRepTools.Read_s(raw, io.BytesIO(data), BRep_Builder())
-        if raw.IsNull():
-            raise CodeError("形を読み取れませんでした")
-        shape = b.Compound.cast(raw)
-        solids = shape.solids()
-        if not solids:
-            raise CodeError("立体がありません（面や線だけになっています）")
-        box = shape.bounding_box(optimal=True)
-        size = [box.size.X, box.size.Y, box.size.Z]
-        volume = sum(s.volume for s in solids)
-        if not volume > 0:
-            raise CodeError("体積がありません")
-        points, normals, triangles = shapes.tessellate(shape, max(0.01, min(0.1, max(size) / 1000)), 0.2)
+    solids = shape.solids()
+    if not solids:
+        raise CodeError("立体がありません（面や線だけになっています）")
+    box = shape.bounding_box(optimal=True)
+    size = [box.size.X, box.size.Y, box.size.Z]
+    volume = sum(s.volume for s in solids)
+    if not volume > 0:
+        raise CodeError("体積がありません")
+    material = catalog.MATERIALS[material]
+    points, normals, triangles = shapes.tessellate(shape, max(0.01, min(0.1, max(size) / 1000)), 0.2)
+    return {
+        "size": size, "min": [box.min.X, box.min.Y, box.min.Z], "volume": volume,
+        "center": [sum(getattr(s.center(), a) * s.volume for s in solids) / volume for a in "XYZ"],
+        "mass": volume * 1e-9 * material["density"], "solids": len(solids), "faces": len(shape.faces()),
+        "valid": bool(shape.is_valid), "triangles": len(triangles), "cylinders": cylinders(shape)[:MAX_CYLINDERS] if fine else []
+    }, shapes.glb_bytes(points @ shapes.TURN.T / 1000, normals @ shapes.TURN.T, triangles, material)
+
+
+def clashes(shapes):
+    """[[番号, 番号, 重なった体積 mm3, 重なりの最小の角, 大きさ]]。"""
+    boxes = [s.bounding_box() for s in shapes]
+    found = []
+    for i, a in enumerate(boxes):
+        for k in range(i + 1, len(boxes)):
+            o = boxes[k]
+            if all(min(getattr(a.max, x), getattr(o.max, x)) - max(getattr(a.min, x), getattr(o.min, x)) > 0.01 for x in "XYZ"):
+                both = shapes[i] & shapes[k]
+                solids = both.solids() if hasattr(both, "solids") else [s for part in (both or []) for s in part.solids()]
+                volume = sum(s.volume for s in solids)
+                if volume > CLASH:
+                    import build123d as b
+                    where = b.Compound(list(solids)).bounding_box()
+                    found.append([i, k, volume, [where.min.X, where.min.Y, where.min.Z], [where.size.X, where.size.Y, where.size.Z]])
+    return sorted(found, key=lambda f: -f[2])[:200]
+
+
+def measure(job, blobs):
+    import build123d as b
+
+    parts, files, shapes = [], [], []
+    for data, material in zip(blobs, job["materials"], strict=True):
+        shape = _shape(data)
+        shapes.append(shape)
+        info, glb = measure_shape(shape, material)
         step = io.BytesIO()
         if not b.export_step(shape, step):
             raise CodeError("STEP を書き出せませんでした")
-        parts.append({
-            "size": size, "min": [box.min.X, box.min.Y, box.min.Z], "volume": volume,
-            "center": [sum(getattr(s.center(), a) * s.volume for s in solids) / volume for a in "XYZ"],
-            "mass": volume * 1e-9 * material["density"], "solids": len(solids), "faces": len(shape.faces()),
-            "valid": bool(shape.is_valid), "triangles": len(triangles), "cylinders": cylinders(shape)[:MAX_CYLINDERS],
-            "probes": [probe_shape(shape, (box.center().X, box.center().Y, box.min.Z), p) for p in job["probes"]]})
-        files += [shapes.glb_bytes(points @ shapes.TURN.T / 1000, normals @ shapes.TURN.T, triangles, material), step.getvalue()]
-    return {"parts": parts}, files
+        box = shape.bounding_box(optimal=True)
+        info["probes"] = [probe_shape(shape, (box.center().X, box.center().Y, box.min.Z), p) for p in job["probes"]]
+        parts.append(info)
+        files += [glb, step.getvalue()]
+    return {"parts": parts, "clashes": clashes(shapes) if job["clashes"] else []}, files
+
+
+# ---- 画面で編集している間、続けて使う ---------------------------------------------------
+class Session:
+    """もとの形を 1 つ預かり、命令の並びを何度でも当て直す。コードは動かさない。
+
+    命令を当てた途中の形を覚えておき、変わった所からだけやり直す。触っていない部品は測り直さない。
+    """
+
+    def __init__(self):
+        self.base = {"parts": {}, "materials": {}, "blocks": {}, "groups": {}}
+        self.trail = []     # [(命令の文字列, 当てた後の形)]
+        self.measured = {}  # (形の番号, 材質) → (形, 番号, 計測値)
+        self.sent = set()
+        self.count = 0
+
+    def load(self, job, blobs):
+        self.__init__()
+        shapes = iter([_shape(d) for d in blobs])
+        self.base = {"parts": {n: next(shapes) for n in job["parts"]}, "materials": job["materials"], "groups": job["groups"],
+                     "blocks": {n: {**v, "parts": {k: next(shapes) for k in v["parts"]}} for n, v in job["blocks"].items()}}
+        return {}, []
+
+    def edit(self, job):
+        from .solid import EditError, TITLES, apply_one, check_edits
+        edits, made, trail, failed = check_edits(job["edits"]), self.base, [], None
+        for i, e in enumerate(edits):
+            key = json.dumps(e, sort_keys=True)
+            if i < len(self.trail) and len(trail) == i and self.trail[i][0] == key:
+                trail.append(self.trail[i])
+                made = trail[-1][1]
+                continue
+            self.trail = self.trail[:i]
+            try:
+                made = apply_one(made, e)
+            except Exception as error:  # 形状カーネルの失敗は、いろいろな例外で来る
+                why = str(error) if isinstance(error, EditError) else f"形を作れませんでした（{type(error).__name__}）"
+                failed = {"index": i, "error": f"{TITLES[e['op']]}: {why}"[:500]}
+                break
+            trail.append((key, made))
+        self.trail = trail
+        files = []
+
+        def known(shape, material):
+            """形の番号と計測値。初めての形なら、.glb も返事に付ける。"""
+            mark = id(shape), material
+            if mark not in self.measured:
+                info, glb = measure_shape(shape, material, False)
+                self.count += 1
+                self.measured[mark] = shape, self.count, info, glb
+            _, number, info, glb = self.measured[mark]
+            first = number not in self.sent
+            if first:
+                self.sent.add(number)
+                files.append(glb)
+                self.measured[mark] = shape, number, info, b""
+            return {"material": material, "number": number, "file": first}, info
+        parts = []
+        for name, shape in made["parts"].items():
+            head, info = known(shape, made["materials"].get(name, job["material"]))
+            parts.append({"name": name, **head, **info})
+        blocks = _blocks(made["blocks"])
+        for name, v in made["blocks"].items():  # 置く前の下見と、一覧の絵に使う
+            blocks[name]["shapes"] = [known(s, v["materials"].get(n, job["material"]))[0] for n, s in v["parts"].items()]
+        alive = {id(s) for _, m in [("", self.base), *trail] for box in (m, *m["blocks"].values()) for s in box["parts"].values()}  # 形を離すと、同じ番号が別の形に付くことがある
+        self.measured = {k: v for k, v in self.measured.items() if k[0] in alive}
+        return {"parts": parts, "failed": failed, "alive": [v[1] for v in self.measured.values()], "blocks": blocks, "groups": made["groups"]}, files
+
+    def clash(self):
+        parts = self.trail[-1][1]["parts"] if self.trail else self.base["parts"]
+        return {"clashes": clashes(list(parts.values())), "parts": list(parts)}, []
+
+
+def serve(source, reply, job, blobs):
+    from . import wire
+    session = Session()
+    while True:
+        try:
+            answer, files = session.load(job, blobs) if job["do"] == "load" else session.clash() if job["do"] == "clash" else session.edit(job)
+            wire.send(reply, {"ok": True, **answer}, files)
+        except Exception as e:
+            wire.send(reply, {"ok": False, "error": _text(e)})
+        job, blobs = wire.receive(source, 1 << 30)
 
 
 # ---- 隔離が効いているかを、実際に破ろうとして確かめる ----------------------------------
@@ -421,6 +548,11 @@ def _line(error):
     return at
 
 
+def _text(error):
+    from .solid import EditError
+    return (str(error) if isinstance(error, (CodeError, EditError)) else f"{type(error).__name__}: {error}")[:2000]
+
+
 def main(memory_bytes):
     from . import wire
 
@@ -433,6 +565,8 @@ def main(memory_bytes):
     _drop()
     wire.send(reply, {"ready": True})
     job, blobs = wire.receive(source, 1 << 30)
+    if job["do"] in ("load", "edit"):
+        return serve(source, reply, job, blobs)
     try:
         if job["do"] == "run":
             answer, files = run(job)
@@ -442,5 +576,4 @@ def main(memory_bytes):
             answer, files = probe(job), []
         wire.send(reply, {"ok": True, **answer}, files)
     except BaseException as e:  # コードは sys.exit も投げられる
-        text = str(e) if isinstance(e, CodeError) else f"{type(e).__name__}: {e}"
-        wire.send(reply, {"ok": False, "error": text[:2000], "line": _line(e)})
+        wire.send(reply, {"ok": False, "error": _text(e), "line": _line(e)})

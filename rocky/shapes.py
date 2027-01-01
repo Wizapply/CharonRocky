@@ -14,9 +14,9 @@ from bd_warehouse.fastener import HexNut, PlainWasher, SocketHeadCapScrew
 from bd_warehouse.gear import SpurGear
 from build123d import (Align, Axis, Box, Cylinder, GeomType, Pos, RectangleRounded, Rectangle, Rot,
                        export_step, extrude)
-from scipy.spatial import ConvexHull
 
 from . import catalog
+from .hull import hull_center
 
 TURN = np.array([[1, 0, 0], [0, 0, 1], [0, -1, 0]], dtype=float)  # CAD の (x, y, z) → Core の (x, z, -y)
 _BOTTOM = (Align.CENTER, Align.CENTER, Align.MIN)
@@ -125,15 +125,6 @@ def glb_bytes(points, normals, triangles, material):
             + struct.pack("<I4s", len(blob), b"BIN\0") + blob)
 
 
-def _hull_center(points):
-    """凸包の体積重心。Core は凸包の剛体の原点をここへ寄せるので、部品の原点も合わせる。"""
-    hull = ConvexHull(points)
-    inside = points[hull.vertices].mean(axis=0)
-    tri = points[hull.simplices] - inside
-    vol = np.abs(np.einsum("ij,ij->i", tri[:, 0], np.cross(tri[:, 1], tri[:, 2]))) / 6
-    return inside + (tri.sum(axis=1) / 4 * vol[:, None]).sum(axis=0) / vol.sum()
-
-
 def build(spec, out_dir):
     """形を作って計測し、.glb と .step を書く。計測と照合の結果を返す。"""
     material = catalog.MATERIALS[spec["material"]]
@@ -164,7 +155,7 @@ def build(spec, out_dir):
     points, normals, triangles = tessellate(shape, max(0.01, min(0.1, max(size) / 1000)),
                                             0.45 if spec["part"] == "bearing" else 0.2)
     world = points @ TURN.T / 1000.0
-    origin = _hull_center(world)
+    origin = hull_center(world)
     world -= origin
     mass_center = np.array([sum(getattr(s.center(), a) * s.volume for s in solids) / volume for a in "XYZ"])
     offset = np.linalg.norm(mass_center @ TURN.T / 1000.0 - origin)

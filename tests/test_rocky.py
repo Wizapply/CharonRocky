@@ -151,24 +151,24 @@ BUILD = {"sha": "ab12cd34ef", "bottom": 0.002, "radius": 0.006, "mass": 0.01}
 
 def test_place_sends_the_revision_and_reports_refusals(core):
     link = CoreLink(f"http://127.0.0.1:{core.server_port}")
-    assert link.place("w1", 1, BUILD, b"glb", (1, 0, 2), False)["name"] == "w1_v1_2"  # 使われている名前を避ける
+    assert link.place("w1", 1, BUILD, [b"glb"], (1, 0, 2), False)["name"] == "w1_v1_2"  # 使われている名前を避ける
     path, match, body = core.posts[-1]
     assert (path, match) == ("/cam0/append", '"r1"') and b'pos="1 0.002 2"' in body and b"trimesh" not in body
     core.append = (412, {"ok": False, "error": "changed"})
     with pytest.raises(CoreError, match="changed"):
-        link.place("w1", 1, BUILD, b"glb", (0, 0, 0), True)
+        link.place("w1", 1, BUILD, [b"glb"], (0, 0, 0), True)
     core.append = (200, b"ok")  # 中身の無い「ok」は成功とみなさない
     with pytest.raises(CoreError):
-        link.place("w1", 1, BUILD, b"glb", (0, 0, 0), True)
+        link.place("w1", 1, BUILD, [b"glb"], (0, 0, 0), True)
 
 
 def test_place_swaps_placeholder_boxes_only_when_core_can(core):
     link = CoreLink(f"http://127.0.0.1:{core.server_port}")
     with pytest.raises(CoreError, match="入れ替え"):  # 古い Core は replace を無視して足してしまう
-        link.place("w1", 1, BUILD, b"glb", (0, 0, 0), False, ["歯車 &1"])
+        link.place("w1", 1, BUILD, [b"glb"], (0, 0, 0), False, ["歯車 &1"])
     assert core.posts == []
     core.info["replace"] = True
-    assert link.place("w1", 1, BUILD, b"glb", (9, 9, 9), True, ["歯車 &1", "b"])["name"] == "歯車 &1、b"
+    assert link.place("w1", 1, BUILD, [b"glb"], (9, 9, 9), True, ["歯車 &1", "b"])["name"] == "歯車 &1、b"
     path, match, body = core.posts[-1]
     assert parse_qs(urlsplit(path).query) == {"replace": ["歯車 &1", "b"]} and match == '"r1"'
     assert b'pos="0 0.002 0"' in body and b"trimesh" not in body and b"fixed" not in body
@@ -222,7 +222,7 @@ def test_what_cannot_be_read_is_said(text, word):
 def test_place_writes_nothing_when_core_cannot_take_it(core, change):
     core.info.update(change)
     with pytest.raises(CoreError):
-        CoreLink(f"http://127.0.0.1:{core.server_port}").place("w1", 1, BUILD, b"glb", (0, 0, 0), False)
+        CoreLink(f"http://127.0.0.1:{core.server_port}").place("w1", 1, BUILD, [b"glb"], (0, 0, 0), False)
     assert core.posts == []
 
 

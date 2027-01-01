@@ -14,6 +14,9 @@ MATERIALS = {
     "steel": {"title": "鋼", "density": 7850, "color": [0.62, 0.64, 0.67], "metal": 0.35, "rough": 0.42},
     "aluminium": {"title": "アルミ", "density": 2700, "color": [0.80, 0.81, 0.83], "metal": 0.35, "rough": 0.45},
     "brass": {"title": "真鍮", "density": 8500, "color": [0.80, 0.65, 0.33], "metal": 0.4, "rough": 0.4},
+    "iron": {"title": "鋳鉄", "density": 7200, "color": [0.36, 0.38, 0.40], "metal": 0.3, "rough": 0.6},
+    "copper": {"title": "銅", "density": 8960, "color": [0.78, 0.47, 0.33], "metal": 0.4, "rough": 0.4},
+    "rubber": {"title": "ゴム", "density": 1200, "color": [0.13, 0.13, 0.14], "metal": 0.0, "rough": 0.9},
     "pom": {"title": "樹脂（POM）", "density": 1410, "color": [0.90, 0.90, 0.88], "metal": 0.0, "rough": 0.55},
     "abs": {"title": "樹脂（ABS）", "density": 1050, "color": [0.22, 0.42, 0.72], "metal": 0.0, "rough": 0.6},
 }

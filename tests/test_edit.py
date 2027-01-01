@@ -81,7 +81,9 @@ def test_changing_a_value_does_not_rewrite_the_code(sandbox):
     assert (r.calls, r.builds, r.code) == (1, 1, BASE.code) and r.unasked == {}
     assert {c["name"] for c in r.changes} == {"x 方向の外形", "体積", "φ6 の穴（z 方向）の位置", "R5 の丸み（z 方向）の位置"}
     sent = llm.seen[0][-1]["content"]
-    assert BASE.code in sent and "穴 φ6" in sent and '"width": 100' in sent
+    assert BASE.code in sent and '"width": 100' in sent
+    # 本物の AI は、丸みが「外側の円筒」と書いてあると shaft の期待値も書き、正しい形でも合格できなかった。照合と同じ言葉で見せる
+    assert sent.count("穴（hole）φ6、") == 4 and sent.count("丸み（round）R5、") == 4 and "shaft" not in sent
 
 
 def test_a_new_feature_is_added_and_the_rest_stays(sandbox):

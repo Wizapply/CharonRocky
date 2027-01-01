@@ -8,6 +8,12 @@ from rocky.config import ROOT
 from rocky.sandbox import Sandbox
 
 
+@pytest.fixture(autouse=True)
+def no_real_config(monkeypatch, tmp_path):
+    """利用者が config.json に書いた接続先で、結果が変わらないようにする。"""
+    monkeypatch.setattr("rocky.config.CONFIG", tmp_path / "no-config.json")
+
+
 @pytest.fixture(scope="session")
 def sandbox():
     if os.name != "nt" and not shutil.which("bwrap"):

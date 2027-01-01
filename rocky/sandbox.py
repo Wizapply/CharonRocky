@@ -31,7 +31,7 @@ from . import wire
 
 PACKAGE = Path(__file__).resolve().parent
 # 隔離の中へ見せる Rocky のファイル。ほかの物（接続先の設定など）は見せない。
-VISIBLE = ("__init__.py", "catalog.py", "shapes.py", "wire.py", "code_worker.py")
+VISIBLE = ("__init__.py", "catalog.py", "hull.py", "solid.py", "shapes.py", "wire.py", "code_worker.py")
 _BOOT = "import sys; sys.path[:0] = sys.argv[2:4]; from rocky.code_worker import main; main(int(sys.argv[1]))"
 _THREADS = {"OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
 _LOG_TAIL = 16 * 1024
@@ -174,6 +174,13 @@ class Worker:
             self.close()
             self._listener.join(2)  # 最後の記録まで読む
 
+    def ask(self, message, blobs=(), timeout=60, limit=256 * 1024 * 1024):
+        """続けて頼む。プロセスは残す（編集用。コードは動かさない）。時間切れや異常終了なら止めて SandboxError。"""
+        def talk():
+            wire.send(self._process.stdin, message, blobs)
+            return wire.receive(self._process.stdout, limit)
+        return self._exchange(talk, timeout)
+
     def running(self):
         return self._process.running()
 
@@ -195,7 +202,7 @@ def _copy_python(tmp):
 class Sandbox:
     """隔離したプロセスを作り、1 件ずつ頼む。読み込みに数秒かかるので、使い始めたら次の分を先に起こす。"""
 
-    SPARES = 2          # 動かす用と、測る用
+    SPARES = 4          # 動かす用と、測る用を 2 件分
     IDLE_SECONDS = 600  # 使われなければ、待たせている分を終わらせる
 
     def __init__(self, folder, memory_mb=2048, start_timeout=180):
@@ -207,7 +214,7 @@ class Sandbox:
         self._ready = None  # (python, app, site)
         self._verified = False
         self._closed = False
-        self._pool = ThreadPoolExecutor(self.SPARES)
+        self._pool = ThreadPoolExecutor(8)  # 組立では、部品ごとに並んで頼まれる
         self._spares = deque()
         self._idle = None
 
@@ -296,7 +303,8 @@ class Sandbox:
         self._verified = True
         return tried
 
-    def _ensure_verified(self):
+    def ensure_verified(self):
+        """まだなら verify する。call も最初に呼ぶので、先に確かめておきたいときだけ使う。"""
         with self._verify_lock:
             if not self._verified:
                 self.verify()
@@ -312,7 +320,7 @@ class Sandbox:
 
     def call(self, message, blobs=(), timeout=60, limit=256 * 1024 * 1024):
         """(返事, [bytes], 使ったワーカー)。ワーカーは終わっていて、attempts と log だけ読める。"""
-        self._ensure_verified()
+        self.ensure_verified()
         worker = self._take().result()
         if not worker.running():  # 待っている間に落ちた
             worker.close()
@@ -324,6 +332,16 @@ class Sandbox:
             e.worker = worker
             raise
         return answer, files, worker
+
+    def worker(self):
+        """続けて使う、隔離したプロセス 1 つ。使い終わったら close する。"""
+        self.ensure_verified()
+        worker = self._take().result()
+        self._rest_later()
+        if worker.running():
+            return worker
+        worker.close()
+        return self._start()
 
     def _rest_later(self):
         with self._lock:

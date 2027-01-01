@@ -1,7 +1,7 @@
 """設計と版の保存。版は一度書いたら変えない。
 
 data/designs/<名前>/design.json        … 名前と版の一覧
-data/designs/<名前>/v1/                … build.json・part.glb・part.step
+data/designs/<名前>/v1/                … build.json・part.glb・part.step（AI の部品は asset.py の一覧）
 """
 
 import json
@@ -44,7 +44,8 @@ class Store:
         for path in sorted(self.root.glob("*/design.json")):
             if _NAME.match(path.parent.name):
                 d = json.loads(path.read_text("utf-8"))
-                found.append({"name": d["name"], "part": d["versions"][-1]["part"], "latest": len(d["versions"])})
+                last = d["versions"][-1]
+                found.append({"name": d["name"], "part": last["part"], "title": last.get("title", ""), "latest": len(d["versions"])})
         return found
 
     def folder(self, name, version):
@@ -56,8 +57,17 @@ class Store:
     def version(self, name, version):
         return json.loads((self.folder(name, version) / "build.json").read_text("utf-8"))
 
+    def restore(self, name, base, version):
+        """前の版を、新しい版として積み直す。"""
+        folder, build = self.folder(name, version), self.version(name, version)
+        files = {p.name: p.read_bytes() for p in folder.iterdir() if p.name != "build.json"}
+        return self.save(name, base, build, files, f"v{version} に戻した")
+
     def save(self, name, base, build, source, note=""):
-        """base = 画面が見ていた最新の版（新規は 0）。違えば上書きせず Conflict。"""
+        """base = 画面が見ていた最新の版（新規は 0）。違えば上書きせず Conflict。
+
+        source は、同梱の部品なら FILES のあるフォルダ、AI の部品なら {ファイル名: バイト列}。
+        """
         target = self._dir(name)
         if not build["ok"]:
             raise ValueError("検査に通っていない形は保存できません")
@@ -73,8 +83,12 @@ class Store:
             target.mkdir(parents=True, exist_ok=True)
             tmp = Path(tempfile.mkdtemp(dir=target, prefix="tmp-"))
             try:
-                for f in FILES:
-                    shutil.copyfile(Path(source) / f, tmp / f)
+                if isinstance(source, dict):
+                    for f, data in source.items():
+                        (tmp / f).write_bytes(data)
+                else:
+                    for f in FILES:
+                        shutil.copyfile(Path(source) / f, tmp / f)
                 write_json(tmp / "build.json", build)
                 final = target / f"v{latest + 1}"
                 # design.json に載っていない版の残り（前回の保存が途中で落ちた）は使わない。
@@ -84,6 +98,7 @@ class Store:
                 shutil.rmtree(tmp, ignore_errors=True)
             design["versions"].append({
                 "version": latest + 1, "part": build["spec"]["part"], "key": build["key"], "note": str(note)[:200],
-                "created": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+                "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                **({"title": build["title"]} if build.get("title") else {})})
             write_json(target / "design.json", design)
             return design

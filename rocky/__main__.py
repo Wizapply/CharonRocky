@@ -40,6 +40,9 @@ def main():
         settings = Settings(args.data, args.port, args.core)
     except (ValueError, OSError) as e:
         sys.exit(f"config error: {e}")
+    if settings.key_in_git:
+        print("注意: config.json に API キーがあります。このファイルは Git に入るので、コミットしないでください。"
+              "config.local.json に移せば Git に入りません", file=sys.stderr, flush=True)
     if args.check_sandbox or args.remove_sandbox:
         sys.exit(sandbox_command(Sandbox(ROOT / "data" / "sandbox"), args.remove_sandbox))
     kernel = Kernel(settings.data / "cache")
@@ -55,6 +58,7 @@ def main():
         pass
     finally:
         server.server_close()
+        server.close()
         kernel.close()
 
 

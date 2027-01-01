@@ -2,7 +2,7 @@
 
 仮想空間で実験を行うための**アセットを生成・設計・配置する**システム。寸法の正しい機械部品を作り、[Charon Core](https://github.com/Wizapply/CharonCore) のシーンに置いて物理で動かす。
 
-**現在地：最初の動く版（0.1.0）。** 部品 8 種を寸法から作り、保存し、Core へ配置できる。言葉で頼んで設計する機能（AI）と、部品どうしをつなぐ機構の設計はまだない。
+**現在地：最初の動く版（0.1.0）。** 言葉で頼んで AI に部品や、エンジンのような部品の多い機械を作らせ、3D で見て、AI でも手（AutoCAD 風の簡易ソリッド編集）でも直し、保存して Core へ配置できる。標準部品 8 種は寸法から作れる。部品どうしをつないで動かす機構の設計はまだない。
 
 ## Charon プロジェクトについて
 
@@ -45,10 +45,15 @@ python3 -m venv .venv
 
 Windows は `start.bat`、Linux は `sh start.sh`。ブラウザで <http://127.0.0.1:8100/> を開く。
 
-1. 下の Assets で部品をダブルクリックする。
-2. インスペクターで寸法と材質を変える。形と検査の結果がその場で変わる。
-3. 「💾 保存」で新しい版になる。前の版は残り、Versions から戻せる。
-4. 「📥 Core へ配置」で、Core で開いているシーンに置く。
+何もない図面から始まる（「✨ 新規」でも同じ）。作り方は 3 通りで、混ぜて使える。
+
+1. 右上の「🤖 AI」に、作りたい物を言葉で書く（下の「言葉で頼んで作る」）。
+2. 上のリボンかコマンド行（BOX、CYL、SU、F など）で、自分で描く（下の「手で描く・直す」）。
+3. 下の「ブロック」を開き、標準部品か、自分でまとめたブロックを押して置く。
+
+**ブロック**は、いくつかの部品をまとめて名前を付けた物。部品を選んで「🧩 ブロック化」を押すと下の欄に入り、押すたびに同じ物をいくつでも置ける。置いた物は 1 つのまとまりとして動かせ、「💥 分解」でばらに戻る。「この 3 つをブロックにして、横に 4 つ並べて」と AI に頼んでもよい。
+
+「💾 保存」で新しい版になる。前の版は残り、Versions から戻せる。「📥 Core へ配置」で、Core で開いているシーンに置く。
 
 Core は別に起動しておく（既定 <http://127.0.0.1:8080/>。エディタモードにする）。Core の画面の「⚙ Rocky」からも行き来できる。Core の AI が仮の箱を置いたときは、会話の「⚙ Rocky で作る」から依頼の寸法で始められ、配置すると箱と入れ替わる。Core が無くても、設計・保存・STEP の書き出しはできる。
 
@@ -56,9 +61,58 @@ Core は別に起動しておく（既定 <http://127.0.0.1:8080/>。エディ�
 |---|---|
 | Rocky のポート | `start.bat --port 8200`。Core 側の `config.json` の `rocky.url` も合わせる |
 | Core の接続先 | 画面の ⚙ 設定、または `--core http://127.0.0.1:8081` |
+| AI の接続先・モデル | `config.json` の `"llm"`、または画面の ⚙ 設定（下の「AI との接続」） |
+| AI の API キー | 画面の ⚙ 設定、`config.local.json`、環境変数 `ROCKY_LLM_API_KEY`（先に書いた物が優先） |
 | 保存先 | `--data <フォルダ>`（既定 `data/`。Git には入らない） |
 
 Rocky の画面は同じ PC の中からだけ開ける。
+
+### 言葉で頼んで作る
+
+先に下の「AI との接続」を済ませる。画面右上の「🤖 AI」を開き、作ってほしい部品を書いて Enter（改行は Shift+Enter）。
+
+- AI が寸法と検査を決め、形のコードを書く。Rocky がそれを隔離の中で動かして測り、合わなければ直させる。途中の形も 3D に出る。
+- できた後に続けて書くと、その部品を直す。前の形は「👁 表示」で戻せる。別の部品は「＋ 新しく作る」から。
+- **「AI が決めた寸法」と「確かめていない寸法」は、必ず見る。** 「完成」は、AI が先に決めた検査に合ったという意味で、強度や使い勝手は確かめていない。
+- 「💾 保存」で名前を付けて残す。コード・寸法・検査の結果・.glb・STEP が `data/designs/<名前>/v<版>/` に入り、いつでも開いて続きを直せる。前の版を開いて保存すると、その形に戻せる。
+- 保存すると「📥 Core へ配置」を押せる。Core へ渡すのは .glb。Core でその部品を選んで「⚙ 3D設計」を押すと、元の設計が開く。
+- 部品が複数ある設計は、設計どおりの並びで置く。部品どうしはつながっていないので、はじめは「固定する」にしてある。仮の箱との入れ替えは、部品 1 個の設計だけ。
+- **部品の多い機械**（「車のエンジン。直列4気筒で…」など）は、AI が部品に分け、並べて作り、組み立てて重なりを測る。5 分ほどかかり、できた部品から 3D に出る。直すときは、変わる部品だけを作り直す。
+- 部品の多い機械で確かめるのは、形が壊れていないか・枠に収まるか・重ならないかだけ。**実物として動くか、強度が足りるかは見ていない。**
+- 保存していない形と会話は、Rocky を終わらせると消える。
+- 書いた文、作る部品の寸法とコードが、設定した AI へ送られ、使った分の料金がかかる。1 件の上限は、AI の呼び出し 20 回・10 分（直すときは 6 回・3 分）。部品の多い機械は 150 回・40 分で、試した 2 件は 26 回・約 11.8 万トークン（エンジン）と 22 回・約 9.5 万トークン（減速機）だった。
+
+### 手で描く・直す
+
+上のリボンを押すか、コマンド行に命令を打ち、聞かれた点や数を順に答える。AI が作った形にも、そのまま使える。
+
+- 例：`BOX` → `0,0` → `80,50` → `30` で 80 × 50 × 30 の箱。`CYL` → `40,25` → `d10` → `30` で φ10 の円柱。`SU` → 箱を押して Enter → 円柱を押して Enter で穴。`F` → 辺を押して Enter → `5` で R5。
+- 2 点目からは前の点からの差。`#40,25` と打つと図面の座標になる。
+- 「編集の履歴」を押すと、後から値を直せる。元に戻すは Ctrl+Z。AI の結果も戻せる。
+- 手で直した後に AI へ続きを頼んでも、手の編集は残る。
+- 命令の一覧と、できないこと（2D の図面、DWG など）は[手での作図](docs/04-cad/solid.md)。
+
+### AI との接続
+
+OpenAI 互換の Chat Completions につなぐ。画面の ⚙ 設定で接続先・モデル・API キーを入れ、「保存してつながるか確かめる」を押す。モデルを空のまま押すと、使えるモデルの一覧だけを取る。
+
+- 接続先は `https://api.openai.com/v1` のような URL。手元のモデル（Ollama なら `http://127.0.0.1:11434/v1`）はキーが無くてもよい。外部へは https だけ。
+- 画面で保存したキーは `data/llm-key.json` に残る。Windows では、この PC の今の利用者だけが読める形に暗号化する。ほかの OS では、本人だけが読めるファイルにそのまま書く。
+- 保存せずに、環境変数 `ROCKY_LLM_API_KEY` でも渡せる。OpenAI へつなぐときは `OPENAI_API_KEY` も使う。画面で保存したキー、config のキー、環境変数の順に使う。
+- 画面で保存したキーは、保存したときの接続先にだけ送る。`ROCKY_LLM_API_KEY` は、設定中の接続先へ送る。
+- 接続先とモデルは `config.json` でも指定できる。書き換えたら Rocky を起動し直す。
+
+  ```json
+  "llm": { "url": "https://api.openai.com/v1", "model": "使うモデルの名前" }
+  ```
+
+  画面で違う値を保存すると、そちらが先になる（`data/settings.json`）。画面で `config.json` と同じ値に戻せば、また `config.json` に従う。
+- 必要なら同じ `"llm"` に `temperature`（既定は送らない）と `timeoutSec`（1 回の待ち時間、既定 600）も書ける。
+- キーも `"llm"` の `"apiKey"` に書ける。**`config.json` は Git に入るので、`config.json` の隣に `config.local.json` を作って書く**（Git に入らない。`config.json` と同じ書式で、書いた分だけが優先される）。`config.json` に書いても動くが、起動時に注意を出す。どちらも暗号化されない。送るのは、そこに書いた接続先へだけ。
+
+  ```json
+  { "llm": { "apiKey": "sk-..." } }
+  ```
 
 ### 試験
 
@@ -66,11 +120,11 @@ Rocky の画面は同じ PC の中からだけ開ける。
 .venv\Scripts\python -m pytest
 ```
 
-Core は不要。全部品・全サイズの寸法、保存の競合、Core が断ったときの扱い、書かれたコードが隔離から出られないことなどを確かめる（約 14 分。`-k "not sandbox and not design and not bench and not edit"` なら約 20 秒）。
+Core は不要。全部品・全サイズの寸法、保存の競合、Core が断ったときの扱い、書かれたコードが隔離から出られないことなどを確かめる（約 15 分。`-k "not sandbox and not design and not bench and not edit and not chat and not live and not llm and not solid and not assembly and not asset"` なら約 20 秒）。
 
 ### 書かれたコードの隔離
 
-AI が書いたコードを動かすための隔離が、この PC で効くかを確かめる。まだ画面からは使わないので、普段は不要。
+AI が書いたコードを動かすための隔離が、この PC で効くかを確かめる。最初に AI へ頼んだときにも自動で確かめるので、うまく動かないときだけ使う。
 
 ```powershell
 .venv\Scripts\python -m rocky --check-sandbox
@@ -86,10 +140,15 @@ AI が書いたコードを動かすための隔離が、この PC で効くか�
 | `rocky/catalog.py` | 部品の一覧、寸法の範囲、照合に使う期待値 |
 | `rocky/shapes.py`・`worker.py` | 形を作る（build123d / bd_warehouse）。別プロセスで動く |
 | `rocky/kernel.py` | ワーカーの起動・時間切れ・作り置き |
-| `rocky/design.py`・`plan.py`・`prompt.py` | AI に計画とコードを書かせ、測って直させる往復（新しく作る、今ある部品を直す）、期待値との照合、指示文（画面には未接続） |
+| `rocky/design.py`・`plan.py`・`prompt.py` | AI に計画とコードを書かせ、測って直させる往復（新しく作る、今ある部品を直す）、期待値との照合、指示文 |
+| `rocky/assembly.py` | 部品の多い機械を、組立図を先に決めて部品ごとに AI に作らせ、組んで重なりを測る |
+| `rocky/solid.py`・`drawing.py`・`web/cad.js` | 手での作図。命令と、もとの形への当て方、画面の操作 |
+| `rocky/chat.py`・`web/chat.js` | 画面の AI 欄。依頼を裏で進め、途中の形と結果を見せる |
+| `rocky/asset.py`・`rocky/hull.py` | AI の部品を、保存と Core への配置に使う形にまとめる |
+| `rocky/llm.py`・`secret.py` | AI との通信（OpenAI 互換）と、API キーの保存 |
 | `rocky/code_build.py`・`code_worker.py`・`wire.py` | 書かれたコードを隔離の中で動かし、測り、結果を検査する |
 | `rocky/sandbox.py`・`sandbox_win.py` | 隔離したプロセスの用意と、効いているかの確認 |
-| `bench/` | AI の設計力を測る課題と採点（開発用）。`python -m bench` で採点の正しさを確かめる |
+| `bench/` | AI の設計力を測る課題と採点（開発用）。`python -m bench` で採点の正しさを確かめる。`python -m bench.live` で[本物の AI に解かせる](docs/07-validation/benchmark.md) |
 | `rocky/store.py` | 設計と版の保存 |
 | `rocky/request.py` | Core の AI の依頼文から部品と寸法を読み取る（LLM は使わない） |
 | `rocky/core_link.py` | Core との接続（Core の口に触れるのはここだけ） |
@@ -112,7 +171,7 @@ AI が書いたコードを動かすための隔離が、この PC で効くか�
 | 目的を知る | [目的と受け入れ例](docs/01-concept/vision.md)・[操作体験の要件](docs/01-concept/experience.md) |
 | 構成とCoreとの接続 | [全体構成](docs/02-architecture/overview.md)・[Coreとの接続](docs/02-architecture/core-interface.md)・[差分編集と復元](docs/02-architecture/transactions.md) |
 | AIの動き | [エージェント](docs/03-ai-agent/agent.md)・[ツール仕様](docs/03-ai-agent/tools.md) |
-| 部品の設計 | [形状生成](docs/04-cad/kernel.md)・[部品アセット](docs/04-cad/document.md)・[機械要素](docs/06-mechanical/parts.md)・[標準部品](docs/06-mechanical/standard-parts.md) |
+| 部品の設計 | [形状生成](docs/04-cad/kernel.md)・[部品アセット](docs/04-cad/document.md)・[手での作図](docs/04-cad/solid.md)・[機械要素](docs/06-mechanical/parts.md)・[標準部品](docs/06-mechanical/standard-parts.md) |
 | 物理への変換 | [物理・描画連携](docs/05-physics/bridge.md) |
 | 出来の確認 | [評価課題](docs/07-validation/benchmark.md)・[試験表](docs/07-validation/tests.md)・[検証と最適化](docs/07-validation/evaluation.md) |
 | 失敗への備え | [権限と隔離](docs/08-security/policy.md)・[リスク台帳](docs/09-risks/register.md) |

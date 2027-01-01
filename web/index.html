@@ -27,7 +27,8 @@
 
     <div id="paneScene" class="sbPane">
       <div id="sceneActions" role="group" aria-label="設計の操作">
-        <button id="save" title="今の寸法を新しい版として保存 (Ctrl+S)"><span>💾</span>保存</button>
+        <button id="newDoc" title="何もない図面から始める"><span>✨</span>新規</button>
+        <button id="save" title="今の形を新しい版として保存 (Ctrl+S)"><span>💾</span>保存</button>
         <button id="step" title="保存した版を STEP で書き出す（他の CAD で開ける）"><span>📐</span>STEP</button>
         <button id="export" title="この部品だけのシーンを Core のアセットに置く"><span>📤</span>シーン</button>
       </div>
@@ -54,12 +55,26 @@
         <div id="requestText"></div>
         <div id="requestInfo" role="status"></div>
       </section>
-      <div id="inspectEmpty" class="edHint">下の Assets から部品をダブルクリックすると、ここで寸法を変えられます。</div>
+      <div id="inspectEmpty" class="edHint">「設計」の ✨ 新規 で何もない図面を開くか、Designs から設計を選んでください。</div>
       <section class="sbSec" id="secPart" hidden>
         <div class="sbSecHead" id="partTitle"></div>
+        <div class="edRow" id="titleRow"><span>題名</span><input id="docTitle" class="txt" maxlength="80" spellcheck="false" aria-label="題名"></div>
         <div class="edRow"><span>名前</span><input id="name" class="txt" maxlength="32" spellcheck="false" aria-label="名前"></div>
-        <div class="edRow"><span>材質</span><select id="material" aria-label="材質"></select></div>
+        <div class="edRow" id="materialRow"><span>材質</span><select id="material" aria-label="材質"></select></div>
         <div id="partNote" class="edHint"></div>
+        <button id="toSolid" class="wide" title="この部品を図面に置き、穴を開けたり、ほかの形と組み合わせたりする">✏ ソリッドとして編集</button>
+      </section>
+      <section class="sbSec" id="secPick" hidden>
+        <div class="sbSecHead" id="pickTitle">選んだ部品</div>
+        <div id="pickBody"></div>
+      </section>
+      <section class="sbSec" id="secParts" hidden>
+        <div class="sbSecHead"><span>部品</span><span id="partCount" class="sbCount"></span></div>
+        <div id="partList" class="list scroll"></div>
+      </section>
+      <section class="sbSec" id="secHistory" hidden>
+        <div class="sbSecHead">編集の履歴（押すと値を直せます）</div>
+        <div id="historyList" class="list scroll"></div>
       </section>
       <section class="sbSec" id="secSize" hidden>
         <div class="sbSecHead">寸法</div>
@@ -77,6 +92,17 @@
         <div class="edRow"><span>接続先</span><input id="coreUrl" class="txt" spellcheck="false" aria-label="Core の接続先"></div>
         <button id="coreSave" class="wide">接続先を保存</button>
         <div id="coreInfo" class="edHint"></div>
+      </section>
+      <section class="sbSec">
+        <div class="sbSecHead">AI との接続（OpenAI 互換）</div>
+        <div class="edRow"><span>接続先</span><input id="llmUrl" class="txt" spellcheck="false" placeholder="https://api.openai.com/v1" aria-label="AI の接続先"></div>
+        <div class="edRow"><span>モデル</span><input id="llmModel" class="txt" spellcheck="false" list="llmModels" autocomplete="off" aria-label="モデル名"></div>
+        <datalist id="llmModels"></datalist>
+        <div class="edRow"><span>API キー</span><input id="llmKey" class="txt" type="password" autocomplete="new-password" spellcheck="false" aria-label="API キー"></div>
+        <button id="llmSave" class="wide">AI の設定を保存</button>
+        <button id="llmCheck" class="wide" title="短い文を 1 回だけ送って、答えが返るかを見る（外部のサービスでは、わずかに費用がかかる）">保存してつながるか確かめる</button>
+        <button id="llmForget" class="wide" hidden>保存した API キーを消す</button>
+        <div id="llmInfo" class="edHint" role="status"></div>
       </section>
       <section class="sbSec">
         <div class="sbSecHead">表示</div>
@@ -101,6 +127,12 @@
       <button id="vhRocky" title="Charon Core を開く">🌐 Core</button>
       <button id="vhAi" title="AI アシスタント（右サイドバー）の表示 / 非表示">🤖&#xFE0E; AI</button>
     </div>
+    <div id="cadRibbon" role="toolbar" aria-label="作図" hidden>
+      <div class="rbGroup"><div class="rbButtons">
+        <button id="cadUndo" type="button" title="元に戻す (Ctrl+Z)"><i>↶</i><span>戻す</span></button>
+        <button id="cadRedo" type="button" title="やり直す (Ctrl+Y)"><i>↷</i><span>やり直し</span></button>
+      </div><small>履歴</small></div>
+    </div>
     <div id="stage">
       <canvas id="view" tabindex="0" aria-label="部品の 3D 表示"></canvas>
       <div id="loading" hidden><div class="spin"></div><span id="loadingText"></span></div>
@@ -119,11 +151,23 @@
         </div>
       </div>
       <div id="viewError" hidden role="alert"></div>
+      <svg id="ucs" viewBox="0 0 64 64" aria-hidden="true"><g class="x"><line x1="32" y1="32"/><text>X</text></g><g class="y"><line x1="32" y1="32"/><text>Y</text></g><g class="z"><line x1="32" y1="32"/><text>Z</text></g></svg>
+      <div id="cadSnap" hidden></div>
+      <div id="cadTip" hidden></div>
     </div>
-    <div id="assets" class="active">
-      <div class="asHead"><span><span class="caret"></span>Assets</span><span id="asStatus" class="xmStatus" role="status"></span></div>
+    <div id="cadLine" hidden>
+      <div id="cadLog" role="log" aria-label="命令の記録"></div>
+      <div class="cadRow"><span id="cadPrompt">コマンド:</span><input id="cadInput" autocomplete="off" spellcheck="false" aria-label="コマンド"><span id="cadKeys"></span></div>
+      <div class="cadRow cadStatus"><span id="cadAt">0.00, 0.00, 0.00</span><span class="vhSpacer"></span>
+        <button id="cadSnapOn" type="button" class="on" title="切りのよい位置に合わせる (F9)">目盛り</button><button id="cadOrthoOn" type="button" title="X か Y の向きだけに動かす (F8)">直交</button><button id="cadOsnapOn" type="button" class="on" title="角・中点・中心に吸い付く (F3)">吸い付き</button></div>
+    </div>
+    <!-- ブロックの一覧。見た目を Core に揃えるため、id とクラスは Core の Assets 欄の物を使う -->
+    <div id="assets" class="active collapsed">
+      <div class="asHead" title="押すと開く / 閉じる"><span><span class="caret"></span>ブロック<span id="blockCount"></span></span><span id="asStatus" class="xmStatus" role="status"></span></div>
       <div class="asBar">
-        <input type="search" id="asSearch" class="filter" placeholder="部品を検索" aria-label="部品を検索">
+        <div class="asGroup"><button type="button" data-palette="blocks">🧩 この図面</button><button type="button" data-palette="standard">🔩 標準部品</button></div>
+        <input type="search" id="asSearch" class="filter" placeholder="名前で絞り込み" aria-label="ブロックを名前で絞り込み">
+        <button type="button" id="makeBlock" title="選んだ部品をまとめて、ブロックにする（BLOCK か B）">🧩 ブロック化</button>
       </div>
       <div class="asBody"><div id="assetList" class="asList"></div></div>
     </div>
@@ -134,21 +178,25 @@
   <aside id="aiSidebar" hidden>
     <div class="aiHead">
       <span class="aiTitle">🤖&#xFE0E; AI（設計）</span>
+      <button id="aiNew" title="今の図面の続きではなく、別の物を作り始める" disabled>＋ 新しく作る</button>
       <button id="aiClose" title="閉じる">✕</button>
     </div>
-    <div class="aiConf bad">AI 設計はまだ使えません（開発中）</div>
-    <div class="aiChat"><div class="aiWelcome">
-      <b>言葉で頼んで部品を作る機能</b>は、AI が書いたコードを安全に動かす仕組みができてから入ります。<br><br>
-      今は下の Assets から部品を選び、インスペクターで寸法を変えて使えます。
+    <div id="aiConf" class="aiConf"></div>
+    <div id="aiChat" class="aiChat"><div id="aiWelcome" class="aiWelcome">
+      <b>作ってほしい物を、言葉で書いてください。</b>寸法が分かっていれば mm で書くと、そのとおりに作って測ります。エンジンのような部品の多い機械は、部品に分けて作り、組み立てます（5〜10 分）。図面に形があるときは、それを直します。<br><br>
+      できた形は「💾 保存」で残せ、Core へ配置できます。保存していない形と会話は、Rocky を終わらせると消えます。
+      <div id="aiExamples"></div>
     </div></div>
     <div class="aiCompose">
-      <div class="aiPromptWrap"><textarea id="aiPrompt" rows="3" disabled placeholder="開発中"></textarea></div>
-      <div class="aiSendRow"><span class="vhSpacer"></span><button id="aiGo" disabled>▶ 送信</button></div>
+      <div id="aiError" class="rkBad" role="alert"></div>
+      <div class="aiPromptWrap"><textarea id="aiPrompt" rows="3" spellcheck="false" aria-label="AI への依頼" placeholder="例: 幅80、奥行50、厚さ6 mmの板。四隅にφ5の穴"></textarea></div>
+      <div class="aiSendRow"><span id="aiTarget" class="aiSub" role="status"></span><span class="vhSpacer"></span>
+        <button id="aiStop" title="作るのを止める" disabled>■</button><button id="aiGo" title="送信（Enter）。改行は Shift+Enter">▶ 送信</button></div>
     </div>
   </aside>
 </div>
 <dialog id="placeDialog">
-  <form method="dialog">
+  <form method="dialog" novalidate><!-- step は上下キーの刻みだけ。0.12 のような半端な位置も受ける（検査はサーバー） -->
     <strong>Core へ配置</strong>
     <p id="placeText"></p>
     <div id="replaceRow" hidden>
@@ -162,6 +210,7 @@
     </div>
     <label class="rkCheck"><input id="pfixed" type="checkbox"> 固定する（動かない物。穴やくぼみにも当たる）</label>
     <p class="edHint">固定しない物の当たり判定は、穴やくぼみを埋めた形（凸包）になります。</p>
+    <p id="manyHint" class="edHint rkWarn" hidden>部品どうしはつながっていません。固定しないと、はまり合う部品が弾き合ったり、ばらばらに落ちたりします。</p>
     <div class="rkButtons"><button value="cancel" formnovalidate class="wide">やめる</button><button value="ok" class="wide rkMain">配置</button></div>
   </form>
 </dialog>

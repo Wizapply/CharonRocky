@@ -7,7 +7,7 @@ import json
 import struct
 
 MAX_HEAD = 1024 * 1024
-MAX_BLOBS = 256
+MAX_BLOBS = 512
 
 
 class WireError(Exception):

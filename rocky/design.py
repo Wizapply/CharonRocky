@@ -15,15 +15,12 @@ from . import plan as plans
 from . import prompt
 from .code_build import CodeError, build_code
 from .config import ROOT
+from .llm import LLMError
 from .sandbox import SandboxError
 
 MAX_REQUEST = 4000
 MAX_REPLY = 100_000
 KEEP = 3  # AI に見せる、直前までの試みの数
-
-
-class LLMError(Exception):
-    """AI につながらない、答えない。"""
 
 
 @dataclass
@@ -44,6 +41,10 @@ class Base:
     code: str
     params: dict = field(default_factory=dict)
     material: str = "steel"
+    labels: dict = field(default_factory=dict)  # 寸法の日本語の名前
+    assembly: dict | None = None    # 組立なら {"data", "codes"}（assembly.py）。code は、それをまとめた物
+    edits: list = field(default_factory=list)   # 組立に、画面で手で加えた編集。組立でなければ code に入っている
+    origin: object = None           # 今の図面（asset.Source）。形を変えず、編集だけを足すときに使う
 
 
 @dataclass
@@ -53,15 +54,23 @@ class Design:
     status: str = "unfinished"
     message: str = ""
     plan: dict | None = None
+    raw_plan: dict | None = None    # AI が書いたままの計画（期待値が式のまま）。保存用
     code: str | None = None         # 寸法は plan["params"] を渡して動かす（コードの PARAMS は元の値のことがある）
     built: dict | None = None       # code_build の結果。best の形
     checks: list = field(default_factory=list)
+    assembly: dict | None = None    # 組立なら、組立図と部品ごとのコード
+    edits: list = field(default_factory=list)    # code の後に重ねる、手で加えた編集（built には入っている）
     changes: list = field(default_factory=list)  # 直したとき、測った値のうち変わった物 [{part, name, before, after}]
     steps: list = field(default_factory=list)
     calls: int = 0
     builds: int = 0
     tokens: int = 0
     seconds: float = 0
+
+    @property
+    def savable(self):
+        """保存してよいか。組立は、重なりなどが残っていても、形が壊れていなければ保存できる（残った所は記録する）。"""
+        return bool(self.built) and (self.status == "done" or self.assembly is not None and all(p["valid"] for p in self.built["parts"]))
 
     @property
     def assumed(self):
@@ -77,6 +86,14 @@ class Design:
     def unchecked(self):
         """どの期待値にも出てこない寸法。合っているとは言えない。"""
         return self.plan["unchecked"] if self.plan else []
+
+
+class _Assembly(Exception):
+    """部品が多いので、分けて作る。"""
+
+
+class _Drawn(Exception):
+    """形のコードを書かずに、今の図面へ編集を足して済んだ。"""
 
 
 class _End(Exception):
@@ -105,7 +122,7 @@ def scrub(text):
 
 
 # ---- 返事を読む ----------------------------------------------------------------
-def _block(text, *kinds):
+def block(text, *kinds):
     """```で囲まれた最後の塊。考えを先に書く AI があるので、最後を採る。"""
     found = re.findall(r"```[ \t]*([A-Za-z0-9]*)[ \t]*\r?\n(.*?)\r?\n?[ \t]*```", text, re.DOTALL)
     return next((body for kind, body in reversed(found) if kind.lower() in kinds), None)
@@ -115,8 +132,8 @@ def _no_constant(text):
     raise ValueError(text)
 
 
-def _json(text):
-    body = _block(text, "json", "")
+def to_json(text):
+    body = block(text, "json", "")
     if body is None and text.strip().startswith("{"):
         body = text
     if body is None:
@@ -127,7 +144,7 @@ def _json(text):
         return None
 
 
-def _said(data, key):
+def said(data, key):
     """{"question": "..."} などの、計画でもコードでもない返事。"""
     if isinstance(data, dict) and isinstance(data.get(key), str) and data[key].strip():
         return data[key].strip()[:2000]
@@ -142,12 +159,20 @@ def _measures(built):
         low = ", ".join(f"{v:.6g}" for v in part["min"])
         lines.append(f"部品 {part['name']}: 外形 {size} mm、最小の角 ({low})、体積 {part['volume']:.8g} mm³、立体 {part['solids']} 個")
         for c in part["cylinders"][:20]:
-            kind = "穴" if c["hole"] else "外側の円筒"
-            lines.append(f"  {kind} φ{c['d']:.6g}、長さ {c['length']:.6g}、中心 ({', '.join(f'{v:.6g}' for v in c['at'])})、"
+            # 照合（plan.py）と同じ分け方で呼ぶ。丸みを円筒と書くと、AI が shaft の期待値も書き、決して合格しない計画になる。
+            kind = f"丸み（round）R{c['d'] / 2:.6g}" if c["turn"] < plans.ROUND else f"{'穴（hole）' if c['hole'] else '軸（shaft）'}φ{c['d']:.6g}"
+            lines.append(f"  {kind}、長さ {c['length']:.6g}、中心 ({', '.join(f'{v:.6g}' for v in c['at'])})、"
                          f"軸 ({', '.join(f'{v:.4g}' for v in c['axis'])})" + ("" if c["turn"] > 0.999 else f"、一周の {c['turn']:.0%}"))
         if len(part["cylinders"]) > 20:
             lines.append(f"  円筒はほかに {len(part['cylinders']) - 20} 個")
     return "\n".join(lines)
+
+
+def blocks_text(built):
+    """今あるブロックの一覧。AI に渡す。"""
+    rows = [f"- {n}: 基点 ({', '.join(f'{v:.6g}' for v in b['at'])})、配置 " + ("、".join(f"{g}（{'・'.join(v['parts'])}）" for g, v in built["groups"].items() if v["block"] == n) or "なし")
+            for n, b in built["blocks"].items()]
+    return "\n\n今あるブロック\n" + "\n".join(rows) if rows else ""
 
 
 def _feedback(built, bad):
@@ -155,11 +180,30 @@ def _feedback(built, bad):
     return scrub(f"形はできましたが、計画と合いません。\n{rows}\n\n測った値\n{_measures(built)}\n\n原因を直した全体のコードを返してください。")
 
 
+def _lay(sandbox, result, edits):
+    """直した組立に、手で加えた編集を重ね直す。相手の部品が変わって当てられなければ、外して知らせる。"""
+    from .assembly import hand_clashes
+    from .drawing import compose
+    try:
+        result.built = build_code(sandbox, compose(result.code, edits), {}, "steel", 400, clashes=True)
+        result.edits = edits
+        known = {c["name"] for c in result.checks}
+        if more := [c for c in hand_clashes(result.assembly, result.built) if c["name"] not in known]:
+            result.checks = [c for c in result.checks if not c["name"].startswith("部品どうしが")] + more
+            result.status = "unfinished"
+            result.message += f"。手で加えた編集を重ねると、重なる所が {len(more)} か所あります"
+    except CodeError as e:
+        result.message += f"。手で加えた編集 {len(edits)} 個は、当てはまらなくなったので外しました（{scrub(e)}）"
+
+
 # ---- 往復 --------------------------------------------------------------------
-def design(llm, sandbox, request, budget=None, cancelled=lambda: False, on_step=lambda step: None, base=None):
+def design(llm, sandbox, request, budget=None, cancelled=lambda: False, on_step=lambda step: None, base=None,
+           asked="", on_built=lambda built: None):
     """Design を返す。AI や隔離が使えなかったときも、例外ではなく status と message で知らせる。
 
     base（Base）を渡すと、その部品を依頼のとおりに直す。
+    asked は、前に AI が聞いたこと（断った理由）。依頼の最後の行がその答えのときに渡す。
+    on_built には、合否によらず、形ができるたびに渡す（途中の形を見せるため）。
     """
     budget, result, started = budget or (EDIT_BUDGET if base else Budget()), Design(), time.monotonic()
 
@@ -204,38 +248,96 @@ def design(llm, sandbox, request, budget=None, cancelled=lambda: False, on_step=
         """元の部品を作り直して測る。AI の試みではないので、回数には数えない。"""
         guard()
         try:
-            built = build_code(sandbox, base.code, base.params, base.material, max(1, min(budget.build_seconds, left())))
+            built = build_code(sandbox, base.code, base.params, base.material, max(1, min(budget.build_seconds, left())), clashes=True)
         except CodeError as e:
             raise _End("error", f"元の部品を作れません: {scrub(e)}") from e
         note("base", ok=True)
-        return {"params": built["params"], "material": base.material, "parts": built["parts"]}
+        return {**built, "material": base.material, "labels": base.labels}
 
     def current(before):
         params = json.dumps(before["params"], ensure_ascii=False)
-        return f"今の部品\n材質 {before['material']}\n寸法 {params}\n{scrub(_measures(before))}\n\n今のコード\n```python\n{base.code}\n```"
+        return f"今の部品\n材質 {before['material']}\n寸法 {params}\n{scrub(_measures(before))}{blocks_text(before)}\n\n今のコード\n```python\n{base.code}\n```"
+
+    def draw(data, before):
+        """AI が返した編集を、今の図面へ足す。できたら _Drawn で終わる。だめなら PlanError（理由を返して直させる）。"""
+        from .assembly import differences
+        from .drawing import compose
+        from .solid import TITLES, WHOLE, EditError, check_edits
+        source, accept = base.origin, data.get("accept")
+        why = None
+        try:
+            if set(data) - {"edits", "accept"} or accept is not None and not (isinstance(accept, str) and accept.strip()):
+                raise plans.PlanError('{"edits": [命令]} だけを返してください（意図した重なりがあるときは "accept": "理由" も）')
+            try:
+                new = check_edits(data["edits"])
+            except EditError as e:
+                raise plans.PlanError(f"{'' if e.index is None else f'{e.index + 1} 番目の命令: '}{e}") from e
+            if not new or any(e["op"] not in WHOLE | {"place"} for e in new):
+                raise plans.PlanError("edits に使えるのは、説明に書いた命令だけです（1 つ以上）")
+            if cancelled():
+                raise _End("cancelled", "取り消しました")
+            result.builds += 1
+            edits = [*source.edits, *new]
+            try:
+                built = build_code(sandbox, compose(source.code, edits), source.params, source.material, 400, clashes=True)
+            except CodeError as e:
+                raise plans.PlanError(scrub(e) + (f"（番号は、前からある編集 {len(source.edits)} 個も数えています）" if source.edits else "")) from e
+            if broken := [p["name"] for p in built["parts"] if not p["valid"]]:
+                raise plans.PlanError("形が壊れました: " + "、".join(broken))
+            old = {frozenset(c[:2]): c[2] for c in before["clashes"]}
+            home = {n: g for g, v in built["groups"].items() for n in v["parts"]}
+            hits = [c for c in built["clashes"] if c[2] > old.get(frozenset(c[:2]), 0) + 1 and (c[0] not in home or home[c[0]] != home.get(c[1]))]
+            if hits and not accept:
+                raise plans.PlanError("もとは無かった重なりができます。離すか、意図した重なりなら accept に理由を書いてください: " + "、".join(
+                    f"{a} と {b}（{v:.4g} mm³、大きさ {' × '.join(f'{x:.3g}' for x in size)}）" for a, b, v, _, size in hits[:20]))
+        except plans.PlanError as e:
+            why = str(e)
+            raise
+        finally:
+            if why:
+                note("draw", ok=False, error=why)
+        note("draw", ok=True, count=len(new))
+        result.code, result.edits, result.built, result.assembly, result.raw_plan = source.code, edits, built, base.assembly, source.raw_plan
+        result.plan = {"title": source.title, "material": source.material, "params": built["params"], "sources": dict.fromkeys(built["params"], "kept"),
+                       "labels": source.labels, "unchecked": source.unchecked, "changed": {}}
+        result.checks = [{"part": p["name"], "name": "形が壊れていない", "ok": True, "want": "正常", "got": "正常"} for p in built["parts"]] + [
+            {"part": "", "name": "新しい重なりがない", "ok": True, "want": "なし", "got": f"{len(hits)} か所（{accept.strip()[:200]}）" if hits else "なし"}]
+        result.changes = differences(before, built)
+        count = {op: sum(e["op"] == op for e in new) for op in dict.fromkeys(e["op"] for e in new)}
+        result.status, result.message = "done", "今の図面に編集を加えました: " + "、".join(f"{TITLES[op]} {n}" for op, n in count.items()) + (
+            f"。重なりを許した所: {len(hits)} か所（{accept.strip()[:200]}）" if hits else "")
+        on_built(built)
+        raise _Drawn
 
     def make_plan(before):
         system, user = prompt.PLAN, request
         if before:
-            system, user = system + prompt.EDIT_PLAN, f"依頼\n{request}\n\n{current(before)}"
+            system, user = system + prompt.EDIT_PLAN + (prompt.DRAW if base.origin else ""), f"依頼\n{request}\n\n{current(before)}"
+        if asked:  # 依頼とは分ける。混ぜると、AI が書いた数まで「依頼にある数」になる
+            user += f"\n\n前にあなたが返したこと（依頼の最後の行は、これへの返事）\n{scrub(asked)}"
         opening = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         tail, repeats = [], Repeats()
         while True:
             text = ask(opening + tail)
-            data = _json(text)
-            if said := _said(data, "question"):
-                raise _End("question", said)
-            if said := _said(data, "stop"):
-                raise _End("stopped", said)
+            data = to_json(text)
+            if words := said(data, "question"):
+                raise _End("question", words)
+            if words := said(data, "stop"):
+                raise _End("stopped", words)
+            if not before and said(data, "assembly"):
+                raise _Assembly
             try:
                 if data is None:
                     raise plans.PlanError("```json で囲んだ、正しい JSON を 1 つ返してください")
+                if before and base.origin and isinstance(data, dict) and "edits" in data:
+                    draw(data, before)
                 plan = plans.read(data, request, before)
             except plans.PlanError as e:
-                note("plan", ok=False, error=str(e))
+                if not (isinstance(data, dict) and "edits" in data):
+                    note("plan", ok=False, error=str(e))
                 repeats.hit(str(e))
                 tail = [{"role": "assistant", "content": text},
-                        {"role": "user", "content": f"計画を受け取れません: {e}\n直した計画の全体を返してください。"}]
+                        {"role": "user", "content": f"受け取れません: {e}\n直した全体を返してください。"}]
                 continue
             note("plan", ok=True, plan=plan)
             return plan, data
@@ -260,6 +362,7 @@ def design(llm, sandbox, request, budget=None, cancelled=lambda: False, on_step=
                     result.code = code
                 guard()
                 return scrub(e), f"コードを動かせませんでした。\n{scrub(failure)}\n\n直した全体のコードを返してください。"
+            on_built(built)
             rows = plans.judge(plan, built) + (plans.judge_edit(plan, before, built) if before else [])
             bad = [r for r in rows if not r["ok"]]
             note("build", ok=not bad, code=code, checks=rows, attempts=built["attempts"])
@@ -283,10 +386,10 @@ def design(llm, sandbox, request, budget=None, cancelled=lambda: False, on_step=
         opening = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         while True:
             text = ask(opening + [m for pair in tries[-KEEP:] for m in pair])
-            code = _block(text, "python", "py")
+            code = block(text, "python", "py")
             if code is None:
-                if said := _said(_json(text), "stop"):
-                    raise _End("stopped", said)
+                if words := said(to_json(text), "stop"):
+                    raise _End("stopped", words)
                 note("code", ok=False, error="コードがない")
                 repeats.hit("コードがない")
                 tries.append(({"role": "assistant", "content": text[:4000]},
@@ -301,16 +404,36 @@ def design(llm, sandbox, request, budget=None, cancelled=lambda: False, on_step=
     try:
         if not isinstance(request, str) or not request.strip() or len(request) > MAX_REQUEST:
             raise _End("error", f"依頼は 1〜{MAX_REQUEST} 字で書いてください")
+        if base and base.assembly:
+            raise _Assembly
         before = measure_base() if base else None
-        result.plan, data = make_plan(before)
-        make_part(result.plan, data, before)
+        result.plan, result.raw_plan = make_plan(before)
+        make_part(result.plan, result.raw_plan, before)
+        if before:
+            result.plan["labels"] = {**base.labels, **result.plan["labels"]}
         result.status, result.message = "done", "すべての照合に合格しました"
         if result.unasked:
             result.message += "。依頼に無い値へ変えた寸法があります: " + "、".join(
                 f"{n} {a:g} → {'無し' if b is None else f'{b:g}'}" for n, (a, b) in result.unasked.items())
+    except _Assembly:
+        from .assembly import design_assembly
+        if not base:
+            note("text", ok=True, text="部品の多い機械なので、部品に分けて設計します（組立図ができるまで数分かかります）")
+        try:
+            design_assembly(llm, sandbox, request, result, None, cancelled, on_step, {**base.assembly, "edits": base.edits} if base else None, asked, on_built,
+                            draw if base and base.origin else None)
+            if base and base.edits and result.built:
+                _lay(sandbox, result, base.edits)
+                on_built(result.built)
+        except _Drawn:
+            pass
+        except _End as e:
+            result.status, result.message = e.status, str(e)
+    except _Drawn:
+        pass
     except _End as e:
         result.status, result.message = e.status, str(e)
     except (LLMError, SandboxError) as e:
-        result.status, result.message = "error", scrub(e)
+        result.status, result.message = ("cancelled", "取り消しました") if cancelled() else ("error", scrub(e))
     result.seconds = time.monotonic() - started
     return result

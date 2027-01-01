@@ -1,5 +1,7 @@
 // Charon Rocky の画面。設計の正本はサーバーが持ち、ここは「今いじっている下書き」だけを持つ。
-import { Viewer } from './viewer.js';
+import { Viewer, Matrix4, thumbnail } from './viewer.js';
+import { startCad } from './cad.js';
+import { startChat } from './chat.js';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...children) => {
@@ -17,6 +19,11 @@ let building = 0;     // 最後に頼んだ組み立ての番号
 let buildTimer = 0;
 let busy = false;     // 保存・配置の最中
 let viewer = null;
+let chat = null;
+let cad = null;
+let made = null;      // 開いている図面（sheet）。AI が作った物と、手で描いた物。draft とどちらか一方だけ
+let sent = null;      // AI に頼んだときの図面 { id, from }。結果が気に入らなければ、元に戻すで帰れる
+let past = { name: '', versions: [] };  // 最後に読んだ設計の版の一覧
 let request = null;   // Core の AI からの依頼 { text, boxes, read, assumed, notes }
 
 async function api(path, body) {
@@ -35,11 +42,34 @@ function say(text, bad) {
   $('asStatus').classList.toggle('rkBad', !!bad);
 }
 
+// .glb を取ってくる。sha（中身の印）が同じ物は一度だけ。
+const glbs = new Map();
+async function glb(sha, path) {
+  if (sha && glbs.has(sha)) return glbs.get(sha);
+  const r = await fetch(path);
+  if (!r.ok) throw new Error('形を読めません');
+  const data = await r.arrayBuffer();
+  if (sha) glbs.set(sha, data);
+  while (glbs.size > 600) glbs.delete(glbs.keys().next().value);
+  return data;
+}
+
 const partOf = (id) => catalog.parts.find((p) => p.id === id);
 const specOf = (d) => ({ part: d.part, material: d.material, params: d.params });
 const same = (a, b) => a.part === b.part && a.material === b.material &&
   Object.keys(a.params).every((k) => a.params[k] === b.params[k]);
-const dirty = () => !!draft && !(draft.shown && draft.saved && same(draft, draft.saved));
+// Core へ送れる、保存した版
+const saved = () => made ? changed(made) ? null : made.file ? { name: made.file.name, version: made.file.shown, parts: made.parts.length }
+  : made.saved ? { name: made.home, version: made.saved, parts: made.parts.length } : null
+  : draft && draft.shown && !dirty() ? { name: draft.name, version: draft.shown, parts: 1 } : null;
+// 図面。base は元の形（依頼 { job } か保存した版 { design, version }。無ければ何もない所から）、values は変えた寸法、edits は手で加えた編集（rocky/solid.py の命令）。
+const sheet = (more) => {
+  const d = { title: '新しい図面', base: null, status: 'done', material: 'steel', params: [], values: {}, edits: [], parts: [], items: [], blocks: {}, groups: {}, checks: [], unchecked: [], failed: null, home: '', titles: {}, undo: [], redo: [], ...more };
+  return { ...d, kept: stateOf(d) };
+};
+const stateOf = (d) => JSON.stringify([d.title, d.values, d.edits]);
+const changed = (d) => d.base ? stateOf(d) !== d.kept : d.edits.length > 0;
+const dirty = () => made ? changed(made) : !!draft && !(draft.shown && draft.saved && same(draft, draft.saved));
 
 // ---- 表示 -----------------------------------------------------------------
 function showTab(name) {
@@ -49,40 +79,77 @@ function showTab(name) {
 
 function row(text, note, selected, run) {
   const e = el('div', { className: 'item' + (selected ? ' sel' : ''), tabIndex: 0, onclick: run },
-    el('span', { textContent: text }), el('small', { textContent: note }));
+    el('span', { textContent: text }), el('small', { textContent: note, title: note }));
   e.onkeydown = (k) => { if (k.key === 'Enter') run(); };
   return e;
 }
 
 function renderLists() {
   const q = $('designFilter').value.trim().toLowerCase();
-  const shown = designs.filter((d) => d.name.includes(q));
+  const shown = designs.filter((d) => (d.name + d.title).toLowerCase().includes(q));
+  const name = draft ? draft.base && draft.name : made?.file?.name || made?.home;
+  const open = draft?.shown || made?.file?.shown || made?.saved;
   $('designCount').textContent = designs.length || '';
   $('designList').replaceChildren(...shown.map((d) =>
-    row(partOf(d.part)?.icon + ' ' + d.name, 'v' + d.latest, draft && draft.base && draft.name === d.name, () => openDesign(d.name))));
+    {
+    const e = row((partOf(d.part)?.icon || '🤖') + ' ' + d.name, 'v' + d.latest, name === d.name, () => openDesign(d.name));
+    e.title = d.title || partOf(d.part)?.title || '';
+    return e;
+  }));
   if (!shown.length) $('designList').append(el('div', { className: 'edHint', textContent: designs.length ? '見つかりません' : 'まだ保存した設計はありません' }));
-  $('versionList').replaceChildren(...(draft?.versions || []).slice().reverse().map((v) =>
+  $('versionList').replaceChildren(...(name && name === past.name ? past.versions : []).slice().reverse().map((v) =>
     row('v' + v.version, new Date(v.created).toLocaleString('ja-JP', { dateStyle: 'short', timeStyle: 'short' }) + (v.note ? '・' + v.note : ''),
-      v.version === draft.shown, () => openDesign(draft.name, v.version))));
+      v.version === open, () => openDesign(name, v.version))));
 }
 
 function renderHead() {
   const on = !!draft;
-  $('vhTitle').textContent = on ? draft.name : '部品を選んでください';
-  $('vhCam').textContent = !on ? '' : !draft.base ? '未保存' : 'v' + draft.shown + (dirty() ? ' から変更あり（未保存）' : '');
-  $('save').disabled = busy || !on || !dirty() && draft.shown === draft.base || !build || !build.ok;
-  const saved = on && !!draft.shown && !dirty();
-  $('step').disabled = !saved;
-  $('export').disabled = $('place').disabled = busy || !saved || !core.online;
-  $('place').title = !core.online ? 'Charon Core につながっていません' : !saved ? '先に保存してください' : '保存した版を、Core で開いているシーンに置く';
-  document.title = (on ? draft.name + (dirty() ? ' *' : '') + ' - ' : '') + 'Charon Rocky';
+  $('vhTitle').textContent = on ? draft.name : made ? made.title || 'AI が作っている物' : '部品を選んでください';
+  const place = made?.file ? made.file.name + ' v' + made.file.shown : made?.saved ? made.home + ' v' + made.saved : '';
+  $('vhCam').textContent = made ? made.status === 'running' ? '途中の形' : made.failed ? '当てられない編集があります（保存できません）' : place ? place + (changed(made) ? ' から変更あり（未保存）' : '')
+    : !made.base && !made.edits.length ? '' : made.base && !made.savable && !changed(made) ? '未完成の形（保存できません）' : '未保存' + (made.home ? '（' + made.home + ' の続き）' : '') + (made.status !== 'done' ? '・合わない所あり' : '') : !on ? '' : !draft.base ? '未保存' : 'v' + draft.shown + (dirty() ? ' から変更あり（未保存）' : '');
+  for (const k of ['vhTitle', 'vhCam']) $(k).title = $(k).textContent;  // 狭いと末尾を省くので
+  $('save').disabled = busy || (made ? made.status === 'running' || !!made.failed || !made.parts.length || !changed(made) && (made.file ? made.file.shown === past.versions.length : !made.savable || !!made.saved)
+    : !on || !dirty() && draft.shown === draft.base || !build || !build.ok);
+  const ready = !!saved();
+  $('step').disabled = !ready;
+  $('newDoc').disabled = busy;
+  $('export').disabled = $('place').disabled = busy || !ready || !core.online;
+  $('place').title = !core.online ? 'Charon Core につながっていません' : !ready ? '先に保存してください' : '保存した版を、Core で開いているシーンに置く';
+  document.title = (on ? draft.name + (dirty() ? ' *' : '') + ' - ' : made?.title ? made.title + (changed(made) ? ' *' : '') + ' - ' : '') + 'Charon Rocky';
 }
 
 function renderInspector() {
-  const on = !!draft;
+  const on = !!draft || !!made;
   $('inspectEmpty').hidden = on;
-  for (const id of ['secPart', 'secSize', 'secCheck']) $(id).hidden = !on;
+  for (const id of ['secPart', 'secSize', 'secCheck']) $(id).hidden = !on || !!made && id === 'secSize' && !made.params.length || !!made && id === 'secCheck' && !made.parts.length;
+  $('titleRow').hidden = !made;
+  $('materialRow').hidden = !!made;
+  $('toSolid').hidden = !draft;
   if (!on) return;
+  if (made) {
+    $('partTitle').textContent = '図面';
+    $('partNote').textContent = made.status === 'running' ? 'AI が作っています。できるまで編集できません。' : '';
+    $('docTitle').value = made.title;
+    $('docTitle').disabled = made.status === 'running';
+    $('name').value = made.file?.name || made.home || '';
+    $('name').placeholder = '保存するときに付けます';
+    $('name').disabled = true;
+    $('params').replaceChildren(...made.params.map((p) => {
+      const now = made.values[p.name] ?? p.value;
+      const input = el('input', { type: 'number', className: 'num', step: 'any', value: +now.toFixed(4), disabled: made.status === 'running' });
+      input.setAttribute('aria-label', p.title || p.name);
+      input.onchange = async () => {
+        const v = input.valueAsNumber;
+        if (!Number.isFinite(v)) { input.value = now; return; }
+        const r = await change((d) => ({ values: { ...Object.fromEntries(Object.entries(d.values).filter(([n]) => n !== p.name)), ...(v === p.value ? {} : { [p.name]: v }) } }));
+        if (!r.ok) { cad.say((p.title || p.name) + ' を ' + v + ' にできません: ' + r.error, 'rkBad'); input.value = now; }
+      };
+      return el('div', { className: 'edRow' + (p.source === 'assumed' && now === p.value ? ' rkWarn' : ''), title: p.name + (p.source === 'assumed' ? '（AI が決めた寸法）' : '') }, el('span', { textContent: p.title || p.name }), input);
+    }),
+    ...(made.unchecked.length ? [el('div', { className: 'edHint rkWarn', textContent: '確かめていない寸法: ' + made.unchecked.join('、') })] : []));
+    return;
+  }
   const part = partOf(draft.part);
   $('partTitle').textContent = part.icon + ' ' + part.title;
   $('partNote').textContent = part.note || '';
@@ -134,6 +201,26 @@ function renderBuild() {
   const b = build;
   const line = (k, v) => el('div', {}, el('span', { textContent: k }), el('span', { textContent: v }));
   const mass = (kg) => kg >= 1 ? kg.toFixed(3) + ' kg' : (kg * 1000).toPrecision(4) + ' g';
+  if (made) {
+    const text = (p) => p.size.map((v) => +v.toFixed(2)).join(' × ') + ' mm', many = made.parts.length > 3;
+    const box = viewer?.box, all = box ? ['x', 'z', 'y'].map((a) => +((box.max[a] - box.min[a]) * 1000).toFixed(1)).join(' × ') + ' mm' : '';
+    $('sizeLabel').textContent = many ? '全体 ' + all + '（' + made.parts.length + ' 個）' : made.parts.map((p) => (made.parts.length > 1 ? p.name + ' ' : '') + text(p)).join(' ／ ');
+    $('sizeLabel').hidden = !$('showSize').checked || !made.parts.length;
+    const total = (key) => made.parts.reduce((a, p) => a + p[key], 0);
+    if (!made.parts.length) $('measure').textContent = '部品がありません';
+    else {
+      $('measure').replaceChildren(...(many ? [line('部品', made.parts.length + ' 個'), line('全体の外形', all), line('体積の合計', (total('volume') / 1000).toPrecision(4) + ' cm³'), line('質量の合計', mass(total('mass')))]
+        : made.parts.flatMap((p) => [...(made.parts.length > 1 ? [el('b', { textContent: p.name })] : []),
+          line('外形', text(p)), line('体積', (p.volume / 1000).toPrecision(4) + ' cm³'), line('質量', mass(p.mass))])));
+    }
+    $('measure').title = '';
+    const hand = made.checks.length ? [] : made.parts.filter((p) => 'valid' in p), broken = hand.filter((p) => !p.valid);
+    const checks = hand.length ? broken.length ? broken.map((p) => ({ ok: false, part: p.name, name: '形が壊れています', got: '' })) : [{ ok: true, name: '形が壊れていない', got: made.parts.length + ' 個' }] : made.checks;
+    const good = checks.filter((c) => c.ok);
+    $('checks').replaceChildren(...[...checks.filter((c) => !c.ok), ...(good.length > 30 ? [{ ok: true, name: '合格', got: good.length + ' 項目' }] : good)].map((c) => el('div', { className: 'rkCheckRow ' + (c.ok ? 'rkOk' : 'rkBad') },
+      el('span', { textContent: c.ok ? '✓' : '✗' }), el('span', { textContent: (made.parts.length > 1 && c.part ? c.part + ' ' : '') + c.name }), el('span', { textContent: c.got }))));
+    return;
+  }
   if (b) {
     const size = b.size.map((v) => +v.toFixed(2)).join(' × ') + ' mm';
     $('sizeLabel').textContent = size;
@@ -185,7 +272,7 @@ async function rebuild(keepView) {
     if (mine !== building) return;  // もっと新しい寸法を頼んだ
     catalog.kernelReady = true;
     build = b;
-    viewer?.show(glb, keepView);
+    if (viewer) { viewer.drawing = false; viewer.show([{ name: draft.name, buffer: glb, key: b.key }], keepView); }
     if (!b.ok) fail('検査に通っていない項目があります。インスペクターの「検査」を確かめてください');
   } catch (e) {
     if (mine !== building) return;
@@ -201,18 +288,135 @@ async function rebuild(keepView) {
 // 開いている版と Core からの依頼を住所に残す（読み直しても続けられる）。
 function setHash() {
   const q = new URLSearchParams();
-  if (draft?.shown) { q.set('design', draft.name); q.set('v', draft.shown); }
+  const name = draft?.shown ? draft.name : made?.file?.name || made?.saved && made.home;
+  if (name) { q.set('design', name); q.set('v', draft?.shown || made.file?.shown || made.saved); }
   if (request) { q.set('request', request.text); for (const b of request.boxes) q.append('box', b); }
   history.replaceState(null, '', q.size ? '#' + q : location.pathname);
 }
 
-async function mayLeave() {
-  return !dirty() || await uiConfirm('保存していない変更があります。捨てて別の部品を開きますか？');
+async function mayLeave(ai) {  // ai: AI に別の物を頼む。図面は「元に戻す」で帰れるので聞かない
+  return !dirty() || ai && !!made || await uiConfirm('保存していない変更があります。捨ててよいですか？');
+}
+
+// ---- 図面 ------------------------------------------------------------------
+function setSheet(d, keepView) {
+  clearTimeout(buildTimer);
+  building++;
+  draft = build = null;
+  made = d;
+  $('loading').hidden = true;
+  fail('');
+  $('cadRibbon').hidden = $('cadLine').hidden = false;
+  if (viewer) { viewer.drawing = true; viewer.show(tinted(d), keepView); }
+  renderSheet();
+  setHash();
+  const home = d.home;
+  if (home && past.name !== home) api('designs/' + encodeURIComponent(home)).then((v) => { past = v; renderLists(); renderHead(); }, () => {});
+}
+
+// 同じブロックから置いた物は、同じ色にする
+function tinted(d) {
+  const from = new Map(Object.values(d.groups).flatMap((g) => g.parts.map((n, i) => [n, g.block + '/' + i]))), order = new Map();
+  return d.items.map((item) => {
+    const key = from.get(item.name) || item.name;
+    if (!order.has(key)) order.set(key, order.size);
+    return { ...item, tint: order.get(key) };
+  });
+}
+
+function renderSheet() {
+  renderInspector();
+  renderLists();
+  renderBuild();
+  renderHead();
+  cad?.changed();
+  renderPalette();
+}
+
+// 次に AI へ頼むとき、どれを直すか。依頼の結果のままなら依頼の続き、手で直したなら今の図面。
+function aim() { chat.adopt(made.base?.job && !changed(made) ? made.base.job : made.parts.length ? { title: made.title } : null); }
+
+function freshSheet() {
+  chat.left();
+  setSheet(sheet({}));
+  chat.adopt(null);
+  api('solid', { base: null, edits: [] }).catch((e) => cad?.say(e.message, 'rkBad'));  // 最初の形を待たせないよう、先に準備する
+}
+
+async function newSheet() {
+  if (busy || !await mayLeave()) return;
+  cad?.stop();
+  freshSheet();
+  showTab('Editor');
+}
+
+const jobSheet = (j) => sheet({ id: j.id, title: j.title || '', base: { job: j.id }, status: j.status, material: j.material || 'steel', params: j.params || [], edits: j.edits || [], parts: j.parts, blocks: j.blocks || {}, groups: j.groups || {},
+  checks: j.checks || [], unchecked: j.unchecked || [], titles: j.titles || {}, savable: j.savable, saved: j.saved, home: j.home });
+
+// AI の依頼の形（途中の物も）を出す。
+function showJob(j, files, keepView) {
+  const from = sent?.id === j.id ? sent.from : null;
+  cad?.stop();
+  setSheet({ ...jobSheet(j), undo: from ? [...from.undo, from] : [],
+    items: j.parts.map((p, i) => ({ name: p.name, key: p.sha, buffer: files[i], matrix: p.matrix && new Matrix4().set(...p.matrix) })) }, keepView);
+  if (keepView) viewer?.fit();  // 向きはそのまま。直して大きくなっても、はみ出さないように
+}
+
+async function shape(d) {  // 図面の形を作り直す
+  if (!d.base && !d.edits.length) { Object.assign(d, { parts: [], items: [], blocks: {}, groups: {}, failed: null }); return; }
+  const r = await api('solid', { base: d.base, params: d.values, edits: d.edits });
+  d.items = await Promise.all(r.parts.map(async (p) => ({ name: p.name, key: p.sha, buffer: await glb(p.sha, 'api/solid/' + p.sha + '.glb') })));
+  d.parts = r.parts;
+  d.blocks = r.blocks;
+  d.groups = r.groups;
+  d.failed = r.failed;
+}
+
+// 図面を変える。make(図面) が、変える項目を返す。append: 最後に足した編集がだめなら、無かったことにする。{ ok, error }
+let changing = Promise.resolve();
+function change(make, append) {
+  return changing = changing.then(async () => {
+    const from = made;
+    if (!from || from.status === 'running') return { ok: false, error: 'AI が作っている間は変えられません' };
+    if (append && from.failed) return { ok: false, error: '編集 ' + (from.failed.index + 1) + ' を当てられないままです。先に、インスペクターの履歴で直すか、元に戻してください' };
+    const next = { ...from, ...make(from), undo: [...from.undo, from].slice(-100), redo: [], checks: [], unchecked: [] };
+    const late = setTimeout(() => { $('loadingText').textContent = '形を作り直しています…'; $('loading').hidden = false; }, 400);
+    try { await shape(next); } catch (e) { return { ok: false, error: e.message }; } finally { clearTimeout(late); $('loading').hidden = true; }
+    if (made !== from) return { ok: false, error: '図面が替わったので、やめました' };
+    if (append && next.failed?.index === next.edits.length - 1) return { ok: false, error: next.failed.error };
+    if (next.failed) cad.say('編集 ' + (next.failed.index + 1) + ' から先を当てられません: ' + next.failed.error + '（履歴で直すか、元に戻してください）', 'rkBad');
+    setSheet(next, from.parts.length > 0);
+    aim();
+    return { ok: true };
+  });
+}
+
+function travel(back) {  // 元に戻す、やり直す
+  const to = (back ? made?.undo : made?.redo)?.at(-1);
+  if (!to || made.status === 'running') return;
+  const now = made;
+  setSheet({ ...to, home: now.file?.name || now.home || to.home, redo: back ? [...now.redo, now] : now.redo.slice(0, -1) }, to.parts.length > 0);
+  aim();
+}
+
+async function toSolid() {  // 寸法で作る部品を、図面に置く
+  const spec = structuredClone(specOf(draft)), title = partOf(draft.part).title, name = draft.part + '1';
+  chat.left();
+  setSheet(sheet({ title }), true);
+  const r = await change(() => ({ edits: [{ op: 'insert', name, at: [0, 0, 0], spec }] }), true);
+  if (!r.ok) cad.say(r.error, 'rkBad');
+  showTab('Editor');
 }
 
 function setDraft(next, keepView) {
   draft = next;
-  build = null;
+  build = made = null;
+  cad?.stop();
+  chat.left();
+  chat.adopt(null);
+  $('cadRibbon').hidden = $('cadLine').hidden = true;
+  cad?.changed();
+  renderPalette();
   renderInspector();
   renderLists();
   renderBuild();
@@ -221,6 +425,7 @@ function setDraft(next, keepView) {
 }
 
 async function newDesign(id, given) {  // given = 依頼から読み取った { material, params }
+  if (!given && made && made.status !== 'running') { cad.run('PART', partOf(id)); return; }  // 図面を開いているなら、そこに置く
   if (busy || !given && !await mayLeave()) return;
   const part = partOf(id);
   let n = 1;
@@ -237,7 +442,22 @@ async function openDesign(name, version, force) {
   try {
     const d = await api('designs/' + encodeURIComponent(name));
     const v = version || d.versions.length;
-    const { spec } = await api('designs/' + encodeURIComponent(name) + '/v' + v);
+    const at = 'designs/' + encodeURIComponent(name) + '/v' + v;
+    const b = await api(at);
+    const { spec } = b;
+    if (spec.part === 'ai') {
+      const files = await Promise.all(b.parts.map((p, i) => glb(p.sha, 'api/' + at + '/part' + (i ? i + 1 : '') + '.glb')));
+      const keep = !!made && (made.file?.name || made.home) === name, undo = keep && force ? made.undo : [];
+      past = d;
+      cad?.stop();
+      chat.left();
+      setSheet({ ...sheet({ title: b.title, base: { design: name, version: v }, material: spec.material, parts: b.parts, blocks: b.blocks || {}, groups: b.groups || {}, unchecked: b.unchecked, checks: b.checks, edits: b.edits, titles: b.titles, home: name,
+        params: Object.entries(spec.params).map(([n, value]) => ({ name: n, title: b.labels?.[n] || '', value, source: b.sources[n] })), file: { name, shown: v } }), undo,
+      items: b.parts.map((p, i) => ({ name: p.name || name, key: p.sha, buffer: files[i], matrix: new Matrix4().makeTranslation(...p.origin) })) }, keep);
+      aim();
+      return;
+    }
+    past = d;
     const keep = !!draft && draft.name === name;
     const built = setDraft({ name, base: d.versions.length, shown: v, versions: d.versions, saved: structuredClone(spec), ...structuredClone(spec) }, keep);
     setHash();
@@ -247,6 +467,7 @@ async function openDesign(name, version, force) {
 
 async function save() {
   if ($('save').disabled) return;
+  if (made) { if (!cad.busy()) await saveMade(made); return; }
   busy = true;
   renderHead();
   const name = draft.base ? draft.name : $('name').value.trim();
@@ -255,6 +476,34 @@ async function save() {
     const d = await api('designs/' + encodeURIComponent(name) + '/versions', { base: draft.base, key: build.key, note });
     say(name + ' を v' + d.versions.length + ' として保存しました');
     await loadDesigns();
+    await openDesign(name, d.versions.length, true);
+  } catch (e) { say('保存できません: ' + e.message, true); }
+  busy = false;
+  renderHead();
+}
+
+// AI の部品を保存する。依頼の結果なら新しい版、古い版を開いていれば、それを最新の版として積み直す。
+async function saveMade(m) {
+  if (busy) return;
+  let name = m.file?.name || m.home;
+  const hand = !m.base || changed(m);
+  const base = name ? designs.find((d) => d.name === name)?.latest || 0 : 0;
+  if (!name) {
+    const root = (m.parts.length > 6 ? 'design' : m.parts[0].name).toLowerCase().replace(/[^a-z0-9_-]/g, '').replace(/^[_-]+/, '').replace(/\d+$/, '').slice(0, 28) || 'design';
+    let n = 1;
+    while (designs.some((d) => d.name === root + n)) n++;
+    name = (await uiPrompt('設計の名前を付けてください。\n英小文字・数字・_・- で 32 文字まで。後から変えられません。', root + n, { title: '「' + m.title + '」を保存', ok: '保存' }))?.trim();
+    if (!name) return;
+  }
+  busy = true;
+  renderHead();
+  say('保存しています…');
+  try {
+    const d = await api('designs/' + encodeURIComponent(name) + '/versions', hand ? { base, title: m.title, solid: { base: m.base, params: m.values, edits: m.edits } } : m.file ? { base, restore: m.file.shown } : { base, ai: m.id });
+    say(name + ' を v' + d.versions.length + ' として保存しました');
+    if (!hand && !m.file) await chat.refresh(m.id);
+    await loadDesigns();
+    if (made && !made.home) made.home = name;
     await openDesign(name, d.versions.length, true);
   } catch (e) { say('保存できません: ' + e.message, true); }
   busy = false;
@@ -284,13 +533,15 @@ async function poll() {
 }
 
 async function place() {
-  const target = { name: draft.name, version: draft.shown };
-  $('placeText').textContent = target.name + ' v' + target.version + ' を、Core で開いているシーン「' + (core.scene || '無題') + '」に置きます。';
+  const target = saved(), many = target.parts > 1;
+  $('placeText').textContent = target.name + ' v' + target.version + ' を、Core で開いているシーン「' + (core.scene || '無題') + '」に置きます。' + (many ? '部品 ' + target.parts + ' 個を、設計どおりの並びで置きます。' : '');
   const boxes = request?.boxes || [];
   $('replaceRow').hidden = !boxes.length;
-  $('replaceText').textContent = '仮の箱「' + boxes.join('」「') + '」と入れ替える' + (core.replace ? '' : '（この Core は対応していません）');
-  $('preplace').disabled = !core.replace;
-  $('preplace').checked = boxes.length > 0 && !!core.replace;
+  $('replaceText').textContent = '仮の箱「' + boxes.join('」「') + '」と入れ替える' + (many ? '（部品が複数ある設計ではできません）' : core.replace ? '' : '（この Core は対応していません）');
+  $('preplace').disabled = many || !core.replace;
+  $('preplace').checked = boxes.length > 0 && !many && !!core.replace;
+  $('pfixed').checked = many;  // 動く物にすると、はまり合う部品どうしが弾き合う
+  $('manyHint').hidden = !many;
   $('preplace').onchange = () => { for (const id of ['px', 'py', 'pz', 'pfixed']) $(id).disabled = $('preplace').checked; };
   $('preplace').onchange();
   const dialog = $('placeDialog');
@@ -303,7 +554,7 @@ async function place() {
     return;
   }
   await send(target, 'place', { position: ['px', 'py', 'pz'].map((id) => $(id).valueAsNumber), fixed: $('pfixed').checked },
-    (r) => 'Core のシーンに ' + r.name + ' を配置しました（Core での保存はまだです）' + warned(r));
+    (r) => 'Core のシーンに ' + (target.parts > 3 ? target.name + ' v' + target.version + ' の部品 ' + target.parts + ' 個' : r.name) + ' を配置しました（Core での保存はまだです）' + warned(r));
 }
 
 const warned = (r) => r.warnings.length ? '。警告: ' + r.warnings.join(' / ') : '';
@@ -326,24 +577,62 @@ async function send(target, action, body, done) {
   return ok;
 }
 
-// ---- Assets -----------------------------------------------------------------
-function renderAssets() {
-  const q = $('asSearch').value.trim().toLowerCase();
-  const out = [];
-  for (const [group, title, note, cls] of [['template', '🧱 作成', '寸法を自由に変えられる部品', 'local'], ['standard', '🔩 標準部品', '規格の寸法で作る部品', 'global']]) {
-    const hit = catalog.parts.filter((p) => p.group === group && (p.title + p.id + (p.note || '')).toLowerCase().includes(q));
-    if (!hit.length) continue;
-    out.push(el('div', { className: 'asSec ' + cls }, el('b', { textContent: title }), el('span', { textContent: note })));
-    for (const p of hit) {
-      const tile = el('div', { className: 'asItem', tabIndex: 0, role: 'button', title: p.title + '（ダブルクリックで作る）' + (p.note ? '\n' + p.note : ''),
-        ondblclick: () => newDesign(p.id),
-        onclick: () => { for (const o of document.querySelectorAll('.asItem.pick')) o.classList.remove('pick'); tile.classList.add('pick'); },
-        onkeydown: (e) => { if (e.key === 'Enter') newDesign(p.id); } },
-      el('span', { className: 'ico', textContent: p.icon }), el('span', { className: 'name', textContent: p.title }));
-      out.push(tile);
-    }
+// ---- ブロック ---------------------------------------------------------------
+// 下の欄。この図面のブロック（rocky/solid.py の block）と、標準部品の一覧。押すと、図面に置く。
+let palette = 'blocks';
+const asking = new WeakMap();   // ブロックの一覧 → 形を取りに行っている約束
+const pictures = new Map();     // 形の印 → 小さな絵
+
+function openPalette(name) {
+  palette = name;
+  $('assets').classList.remove('collapsed');
+  renderPalette();
+}
+
+// ブロックの中の部品の .glb。保存した設計や AI の結果には形が付いていないので、図面を作り直してもらう。
+async function blockShapes(name) {
+  const { blocks, base, values, edits } = made;
+  if (!blocks[name].shapes) {
+    if (!asking.has(blocks)) asking.set(blocks, api('solid', { base, params: values, edits }).then((r) => { for (const n in blocks) blocks[n].shapes = r.blocks[n]?.shapes; }).finally(() => asking.delete(blocks)));
+    await asking.get(blocks);
   }
-  $('assetList').replaceChildren(...(out.length ? out : [el('div', { className: 'asEmpty', textContent: '見つかりません' })]));
+  if (!blocks[name].shapes) throw new Error('ブロック ' + name + ' の形を読めません');
+  return Promise.all(blocks[name].shapes.map((s) => glb(s.sha, 'api/solid/' + s.sha + '.glb')));
+}
+
+async function picture(name, ico) {
+  const blocks = made.blocks;
+  try {
+    const buffers = await blockShapes(name), key = blocks[name].shapes.map((s) => s.sha).join();
+    if (!pictures.has(key)) pictures.set(key, thumbnail(buffers));
+    ico.replaceChildren(el('img', { src: pictures.get(key), alt: '' }));
+  } catch (e) { ico.title = e.message; }  // 絵が無くても、置くことはできる
+}
+
+function renderPalette() {
+  const q = $('asSearch').value.trim().toLowerCase(), names = Object.keys(made?.blocks || {}), drawing = !!made && made.status !== 'running';
+  for (const b of document.querySelectorAll('#assets [data-palette]')) b.setAttribute('aria-pressed', b.dataset.palette === palette);
+  $('blockCount').textContent = names.length ? '（' + names.length + '）' : '';
+  $('makeBlock').disabled = !drawing || !made.parts.length;
+  const tile = (ico, name, note, title, run) => {
+    const t = el('div', { className: 'asItem', tabIndex: 0, role: 'button', title, onclick: run, onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); run(); } } },
+      ico, el('span', { className: 'name', textContent: name }), el('span', { className: 'kind', textContent: note }));
+    return t;
+  };
+  let out;
+  if (palette === 'blocks') {
+    out = names.filter((n) => n.toLowerCase().includes(q)).map((n) => {
+      const ico = el('span', { className: 'ico', textContent: '🧩' }), count = Object.values(made.groups).filter((g) => g.block === n).length, { parts } = made.blocks[n];
+      if (viewer && drawing) picture(n, ico);
+      return tile(ico, n, '部品 ' + parts.length + '・配置 ' + count, n + '（押して、置く点を指す）\n中の部品: ' + parts.slice(0, 12).join('、') + (parts.length > 12 ? ' …' : ''), () => { if (drawing) cad.run('INSERT', n); });
+    });
+    if (!out.length) out = [el('div', { className: 'asEmpty', textContent: names.length ? '見つかりません' : 'この図面には、まだブロックがありません。部品をいくつか選んで「🧩 ブロック化」を押すと、ここに入り、同じ物をいくつでも置けます。' })];
+  } else {
+    out = catalog.parts.filter((p) => (p.title + p.id + (p.note || '')).toLowerCase().includes(q)).sort((a, b) => (b.group === 'standard') - (a.group === 'standard'))
+      .map((p) => tile(el('span', { className: 'ico', textContent: p.icon }), p.title, p.group === 'standard' ? '規格の寸法' : '寸法を変えられる', p.title + '（押して、置く点を指す）' + (p.note ? '\n' + p.note : ''), () => newDesign(p.id)));
+    if (!out.length) out = [el('div', { className: 'asEmpty', textContent: '見つかりません' })];
+  }
+  $('assetList').replaceChildren(...out);
 }
 
 // ---- 操作 -------------------------------------------------------------------
@@ -364,6 +653,37 @@ function splitter(handle, property, min, max, fromRight) {
   };
 }
 
+// ---- AI との接続 --------------------------------------------------------------
+function renderLlm(s, text, bad) {
+  chat.settings(s);
+  $('llmUrl').value = s.url;
+  $('llmModel').value = s.model;
+  $('llmKey').value = '';
+  $('llmKey').placeholder = { saved: '保存済み', config: 'config の物を使用中', env: '環境変数を使用中', none: s.local ? '無くてもよい' : '未設定' }[s.key];
+  $('llmForget').hidden = !s.stored;
+  const unused = s.stored && s.key !== 'saved' ? '保存した API キーは別の接続先の物なので、使っていません。' : '';
+  $('llmInfo').textContent = text || unused + (!s.model ? 'モデル名を入れてください。' : s.key === 'none' && !s.local ? 'API キーを入れてください。' : '設定済みです。');
+  $('llmInfo').classList.toggle('warn', !!bad);
+}
+
+async function saveLlm(check, key = $('llmKey').value.trim() || undefined) {
+  const buttons = ['llmSave', 'llmCheck', 'llmForget'].map($);
+  for (const b of buttons) b.disabled = true;
+  try {
+    const s = await api('llm', { url: $('llmUrl').value, model: $('llmModel').value, key });
+    renderLlm(s, check ? '確かめています…' : key === '' ? '保存した API キーを消しました。' : '');
+    if (!check) return;
+    const r = await api('llm/check', {});
+    $('llmModels').replaceChildren(...r.models.map((m) => el('option', { value: m })));
+    renderLlm(s, r.seconds === null ? '接続できました。モデルを ' + r.models.length + ' 個から選んでください。' : 'つながりました（' + r.seconds + ' 秒）。');
+  } catch (e) {
+    $('llmInfo').textContent = e.message;
+    $('llmInfo').classList.add('warn');
+  } finally {
+    for (const b of buttons) b.disabled = false;
+  }
+}
+
 const toggleSidebar = () => $('sidebar').classList.toggle('hidden');
 function toggleAi() {
   const open = $('aiSidebar').hidden;
@@ -382,19 +702,28 @@ function bind() {
   splitter($('sbResize'), '--sb-width', 200, 520, false);
   splitter($('aiResize'), '--ai-width', 260, 640, true);
   $('designFilter').oninput = renderLists;
-  $('asSearch').oninput = renderAssets;
+  $('asSearch').oninput = renderPalette;
+  for (const b of document.querySelectorAll('#assets [data-palette]')) b.onclick = () => openPalette(b.dataset.palette);
+  $('makeBlock').onclick = () => cad.run('BLOCK');
   $('name').oninput = () => { draft.name = $('name').value.trim(); renderHead(); };
   $('material').onchange = () => { draft.material = $('material').value; build = null; renderHead(); rebuild(true); };
   $('requestClose').onclick = closeRequest;
+  $('newDoc').onclick = newSheet;
+  $('toSolid').onclick = toSolid;
+  $('docTitle').onchange = () => { const title = $('docTitle').value.trim(); if (!title || !made) { $('docTitle').value = made?.title || ''; return; } made = { ...made, title }; aim(); renderHead(); };
+  document.querySelector('#assets .asHead').onclick = () => $('assets').classList.toggle('collapsed');
   $('save').onclick = save;
   $('place').onclick = place;
-  $('step').onclick = () => { location.href = 'api/designs/' + encodeURIComponent(draft.name) + '/v' + draft.shown + '/part.step'; };
-  $('export').onclick = () => send({ name: draft.name, version: draft.shown }, 'export', {}, (r) => r.created
+  $('step').onclick = () => { const s = saved(); location.href = 'api/designs/' + encodeURIComponent(s.name) + '/v' + s.version + (s.parts > 1 ? '/steps.zip' : '/part.step'); };
+  $('export').onclick = () => send(saved(), 'export', {}, (r) => r.created
     ? 'Core のアセットにシーン ' + r.scene + ' を置きました。Core の Assets から開けます' : 'シーン ' + r.scene + ' は、もう Core にあります');
   $('coreSave').onclick = async () => {
     try { $('coreUrl').value = (await api('settings', { coreUrl: $('coreUrl').value })).coreUrl; await poll(); }
     catch (e) { $('coreInfo').textContent = e.message; }
   };
+  $('llmSave').onclick = () => saveLlm(false);
+  $('llmCheck').onclick = () => saveLlm(true);
+  $('llmForget').onclick = () => saveLlm(false, '');
   $('showSize').onchange = renderBuild;
   if (viewer) {
     $('fit').onclick = () => viewer.fit();
@@ -409,7 +738,7 @@ function bind() {
     if (e.ctrlKey || e.metaKey || e.altKey || $('placeDialog').open || uiDialogOpen()) return;
     const free = e.target === document.body || e.target === $('view');  // 欄やボタンの上では普通の Tab
     if (free && e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); toggleSidebar(); }
-    if (free && e.key.toLowerCase() === 'f') viewer?.fit();
+    if (free && !made && e.key.toLowerCase() === 'f') viewer?.fit();  // 図面では F はフィレット
   });
   addEventListener('beforeunload', (e) => { if (dirty()) e.preventDefault(); });
   addEventListener('hashchange', openHash);
@@ -431,6 +760,13 @@ async function openHash() {
     showTab('Editor');
     if (!q.get('design')) {
       if (hint.part) await newDesign(hint.part, hint);
+      else if (!$('aiPrompt').value) {  // 送るのは利用者。費用がかかるので、勝手には送らない
+        $('aiPrompt').value = text.slice(0, 4000);
+        if ($('aiSidebar').hidden) toggleAi();
+        chat.fresh();
+        request.notes = [...(request.notes || []), '依頼の文を AI 欄に入れました。寸法を足して送信すると、AI が作ります'];
+        renderRequest();
+      }
       return;
     }
   }
@@ -446,14 +782,24 @@ async function main() {
   $('material').replaceChildren(...catalog.materials.map((m) => el('option', { value: m.id, textContent: m.title })));
   try { viewer = new Viewer($('view')); }
   catch (e) { console.error(e); fail('このブラウザでは 3D 表示を使えません（WebGL が必要です）'); }
+  chat = startChat({ $, el, api, mayLeave, glb, solid: () => ({ base: made.base, params: made.values, edits: made.edits }),
+    onSend: (j) => { if (draft) setSheet(sheet({})); sent = { id: j.id, from: made.parts.length ? made : null }; }, onShape: showJob, onSave: (j) => saveMade(jobSheet(j)),
+    onUpdate: (j) => { if (made?.base?.job === j.id && !changed(made)) { made = { ...made, ...jobSheet(j), undo: made.undo, items: made.items }; renderSheet(); } } });
+  if (viewer) {
+    cad = startCad({ $, el, viewer, doc: () => made, change, materials: () => catalog.materials,
+      clashes: async () => (await api('solid/clashes', { base: made.base, params: made.values, edits: made.edits })).clashes,
+      act: { undo: () => travel(true), redo: () => travel(false), fresh: newSheet, save, look: (name) => viewer.look(name), block: blockShapes, palette: openPalette, blocked: () => $('placeDialog').open || uiDialogOpen(),
+        param: (part, key) => partOf(part)?.params.find((p) => p.key === key) } });
+  }
   bind();
-  renderAssets();
+  renderPalette();
   renderInspector();
   renderHead();
-  await Promise.all([loadDesigns(), poll()]);
+  await Promise.all([loadDesigns(), poll(), api('llm').then((s) => renderLlm(s)), chat.load().then((any) => { if (any) toggleAi(); })]);
   $('coreUrl').value = core.url || '';
   setInterval(() => { if (!document.hidden) poll(); }, 3000);
   await openHash();
+  if (!draft && !made && (request || !await chat.resume())) freshSheet();
 }
 
 main().catch((e) => { console.error(e); $('link').textContent = e.message; });

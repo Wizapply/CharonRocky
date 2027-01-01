@@ -37,7 +37,8 @@ def _number(value):
 
 # ---- 式 ---------------------------------------------------------------------
 _BINARY = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
-_CALLS = {"sqrt": math.sqrt, "sin": math.sin, "cos": math.cos, "tan": math.tan, "radians": math.radians}
+CALLS = {"sqrt": math.sqrt, "sin": math.sin, "cos": math.cos, "tan": math.tan, "radians": math.radians,
+         "degrees": math.degrees, "asin": math.asin, "acos": math.acos, "atan": math.atan, "abs": abs}
 
 
 def calculate(formula, params):
@@ -59,9 +60,9 @@ def calculate(formula, params):
             power = value(node.right)
             _need(abs(power) <= 6, f"べき乗が大きすぎます: {formula}")
             return value(node.left) ** power
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _CALLS \
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in CALLS \
                 and len(node.args) == 1 and not node.keywords:
-            return _CALLS[node.func.id](value(node.args[0]))
+            return CALLS[node.func.id](value(node.args[0]))
         name = f"（{node.id} は params にありません）" if isinstance(node, ast.Name) else ""
         raise PlanError(f"式に使えない書き方です: {formula}{name}")
     try:
@@ -82,7 +83,7 @@ def request_numbers(text):
     return {float(n): [float(n) * k for k in scales] for n in re.findall(r"\d+(?:\.\d+)?", text)}
 
 
-def _same(value, meanings, old=None):
+def same(value, meanings, old=None):
     """old は直す前の値。「5 mm 厚く」「2 倍に」のように、差や倍率で頼まれた値も同じとみなす。"""
     wanted = list(meanings)
     if old is not None:
@@ -109,15 +110,17 @@ def read(data, request, before=None):
     written = request_numbers(request)
     params, sources = {}, {}
     raw = data.get("params")
-    _need(isinstance(raw, dict) and 1 <= len(raw) <= 100, "params に寸法を書いてください")
+    _need(isinstance(raw, dict) and (1 if before is None else 0) <= len(raw) <= 100, "params に寸法を書いてください")
+    labels = {n: p["title"][:60] for n, p in raw.items() if isinstance(p, dict) and isinstance(p.get("title"), str) and p["title"]}
     for name, p in raw.items():
-        _need((_NAME.match(name) or name in old) and name != "pi" and name not in _CALLS, f"寸法の名前は英字で始まる英数字にしてください: {name}"[:200])
+        _need((_NAME.match(name) or name in old) and name != "pi" and name not in CALLS, f"寸法の名前は英字で始まる英数字にしてください: {name}"[:200])
+        p = {k: v for k, v in p.items() if k != "title"} if isinstance(p, dict) else p
         _need(isinstance(p, dict) and set(p) == {"value", "source"} and _number(p["value"])
               and p["source"] in ("user", "assumed", *(["kept"] if before else [])),
               f'{name} は {{"value": 数, "source": "user" か "assumed"' + (' か "kept"' if before else "") + "}} にしてください")
         params[name] = p["value"]
         # 依頼に無い数を「利用者の指定」と名乗らせない。
-        asked = p["source"] == "user" and any(_same(p["value"], m, old.get(name)) for m in written.values())
+        asked = p["source"] == "user" and any(same(p["value"], m, old.get(name)) for m in written.values())
         sources[name] = "kept" if name in old and old[name] == p["value"] else "user" if asked else "assumed"
 
     parts = data.get("parts")
@@ -137,13 +140,13 @@ def read(data, request, before=None):
     unused = data.get("unused", {})
     _need(isinstance(unused, dict) and all(isinstance(v, str) and v for v in unused.values()), 'unused は {"数": "使わない理由"} にしてください')
     used = [(v, old.get(n) if old.get(n) != v else None) for n, v in params.items()] + [(c["count"], None) for c in ready if "count" in c]
-    missing = [n for n, m in written.items() if not any(_same(v, m, o) for v, o in used) and f"{n:g}" not in unused]
+    missing = [n for n, m in written.items() if not any(same(v, m, o) for v, o in used) and f"{n:g}" not in unused]
     _need(not missing, "依頼にある数が、params にも count にもありません: " + "、".join(f"{n:g}" for n in missing)
           + "。寸法なら params へ、寸法でなければ unused に理由を書いてください")
     if before:
         _need_explained(data.get("changes", {}), before, params, material, parts, ready)
     mentioned = " ".join(c["words"] for c in ready)
-    return {"title": title, "origin": origin, "material": material, "params": params, "sources": sources, "parts": parts,
+    return {"title": title, "origin": origin, "material": material, "params": params, "sources": sources, "labels": labels, "parts": parts,
             "checks": ready, "unused": {str(k)[:40]: v[:200] for k, v in unused.items()},
             "changed": {n: [v, params.get(n)] for n, v in old.items() if params.get(n) != v},
             "unchecked": [n for n in params if not re.search(rf"\b{re.escape(n)}\b", mentioned)]}

@@ -194,7 +194,7 @@ def test_errors_and_measurements_lead_to_a_right_part(sandbox):
     said = [m[-1]["content"] for m in llm.seen]
     assert "x 方向の外形" in said[1]
     assert "6 行目" in said[3] and "Cylindr" in said[3]                       # どの行が、なぜ
-    assert "期待 4 個、実際 2 個" in said[4] and "穴 φ5" in said[4] and "体積" in said[4]  # 何が、どれだけ
+    assert "期待 4 個、実際 2 個" in said[4] and "穴（hole）φ5" in said[4] and "体積" in said[4]  # 何が、どれだけ
     assert r.assumed == [] and r.unchecked == []
 
 

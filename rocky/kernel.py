@@ -23,11 +23,16 @@ class BuildError(Exception):
     pass
 
 
+def versions():
+    """形に影響するライブラリの版。"""
+    return {n: metadata.version(n) for n in ("build123d", "bd_warehouse", "cadquery-ocp-novtk")}
+
+
 class Kernel:
     def __init__(self, cache_dir, start_timeout=180, build_timeout=60):
         self.cache = Path(cache_dir)
         self.start_timeout, self.build_timeout = start_timeout, build_timeout
-        self.versions = {n: metadata.version(n) for n in ("build123d", "bd_warehouse", "cadquery-ocp-novtk")}
+        self.versions = versions()
         self._lock = threading.Lock()   # ワーカーは 1 件ずつ
         self._proc = None
         self._lines = None

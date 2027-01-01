@@ -14,8 +14,9 @@ import time
 from . import catalog
 from .sandbox import SandboxError
 
-MAX_CODE = 64 * 1024
-MAX_PARTS = 64
+MAX_CODE = 512 * 1024
+MAX_PARTS = 256
+MAX_BLOCKS = 100
 MAX_CYLINDERS = 200
 MAX_SHAPES = 64 * 1024 * 1024    # コードが返す形（BREP）の合計
 MAX_FILES = 256 * 1024 * 1024    # .glb と STEP の合計
@@ -54,6 +55,24 @@ def _runs(value):
 def _need(ok, what):
     if not ok:
         raise CodeError(f"結果を受け取れません: {what}")
+
+
+def _named(value, limit):
+    return isinstance(value, list) and 1 <= len(value) <= limit and all(isinstance(n, str) and _NAME.match(n) for n in value) and len(set(value)) == len(value)
+
+
+def _blocks(answer, names):
+    """ブロックの定義と配置 {"blocks": {名前: {"at", "parts"}}, "groups": {名前: {"block", "parts"}}}。"""
+    blocks, groups = answer.get("blocks"), answer.get("groups")
+    _need(isinstance(blocks, dict) and len(blocks) <= MAX_BLOCKS and all(
+        _NAME.match(n) and isinstance(v, dict) and _vector(v.get("at")) and _named(v.get("parts"), MAX_PARTS) for n, v in blocks.items()), "ブロックの定義")
+    _need(isinstance(groups, dict) and all(
+        _NAME.match(n) and n not in names and isinstance(v, dict) and isinstance(v.get("block"), str) and v["block"] in blocks and _named(v.get("parts"), MAX_PARTS)
+        and len(v["parts"]) == len(blocks[v["block"]]["parts"]) and all(k in names for k in v["parts"]) for n, v in groups.items()), "ブロックの配置")
+    inside = [k for v in groups.values() for k in v["parts"]]
+    _need(len(set(inside)) == len(inside), "ブロックの配置")
+    return {"blocks": {n: {"at": v["at"], "parts": v["parts"]} for n, v in blocks.items()},
+            "groups": {n: {"block": v["block"], "parts": v["parts"]} for n, v in groups.items()}}
 
 
 def _record(sandbox, code, attempts):
@@ -100,12 +119,18 @@ def _check_glb(data):
     _need(ok, ".glb の中身")
 
 
-def build_code(sandbox, code, params=None, material="steel", timeout=60, checked=True, probes=()):
-    """{"params", "frames", "parts": [{"name", "glb", "step", 計測値…}], "attempts"}。
+def _sizes(m):
+    """計測値の形式と範囲。"""
+    return (isinstance(m, dict) and all(_vector(m.get(k)) for k in ("size", "min", "center"))
+            and all(_number(m.get(k)) and m[k] > 0 for k in ("volume", "mass", "solids", "faces", "triangles"))
+            and type(m.get("valid")) is bool and isinstance(m.get("cylinders"), list)
+            and len(m["cylinders"]) <= MAX_CYLINDERS and all(map(_cylinder, m["cylinders"])))
 
-    失敗は CodeError（コードを直せばよい）か SandboxError（この PC では動かせない）。
-    probes は、形に通して中身のある区間を測る線と円（code_worker.probe_shape）。どの部品にも同じ物を通す。
-    checked=False は構文検査を外す。隔離だけで守れているかの試験に使う。
+
+def run_code(sandbox, code, params=None, material="steel", timeout=60, checked=True):
+    """コードを動かすだけで、測らない。({"params", "frames", "parts": [名前], "materials": [材質], "blocks", "groups"}, [形], しようとした事)。
+
+    形は、部品の後に、ブロックの定義の物が続く。blocks には、定義の中の材質（materials）も付く。
     """
     params = params or {}
     if not isinstance(code, str) or len(code.encode("utf-8", "replace")) > MAX_CODE:
@@ -114,32 +139,112 @@ def build_code(sandbox, code, params=None, material="steel", timeout=60, checked
         raise CodeError("寸法は、名前と数の組にしてください")
     if material not in catalog.MATERIALS:
         raise CodeError("材質が正しくありません")
-
     made, shapes, attempts = _ask(sandbox, {"do": "run", "code": code, "params": params, "checked": bool(checked)},
                                   (), timeout, MAX_SHAPES)
-    used, names, frames = made.get("params"), made.get("parts"), made.get("frames")
+    used, names, frames, materials = made.get("params"), made.get("parts"), made.get("frames"), made.get("materials")
     _need(isinstance(used, dict) and len(used) <= 200 and all(_NAME.match(k) and _number(v) for k, v in used.items())
           and all(used.get(k) == v for k, v in params.items()), "寸法")
-    _need(isinstance(names, list) and 1 <= len(names) <= MAX_PARTS and len(names) == len(shapes)
-          and all(isinstance(n, str) and _NAME.match(n) for n in names) and len(set(names)) == len(names),
-          "部品の名前（文字で始まる 40 字までの英数字・日本語・_・-）")
+    _need(_named(names, MAX_PARTS), "部品の名前（文字で始まる 40 字までの英数字・日本語・_・-）")
+    blocks = _blocks(made, names)
+    for n, v in blocks["blocks"].items():
+        inner = made["blocks"][n].get("materials")
+        _need(isinstance(inner, dict) and all(k in v["parts"] and isinstance(m, str) and m in catalog.MATERIALS for k, m in inner.items()), "ブロックの材質")
+        v["materials"] = inner
+    _need(len(shapes) == len(names) + sum(len(v["parts"]) for v in blocks["blocks"].values()), "形の数")
     _need(isinstance(frames, dict) and len(frames) <= 200 and all(
         _NAME.match(k) and isinstance(f, dict) and set(f) == {"at", "axis"} and _vector(f["at"]) and _vector(f["axis"])
         for k, f in frames.items()), "基準の位置")
+    _need(isinstance(materials, dict) and all(k in names and isinstance(v, str) and v in catalog.MATERIALS for k, v in materials.items()), "部品ごとの材質")
+    return {"params": used, "frames": frames, "parts": names, "materials": [materials.get(n, material) for n in names], **blocks}, shapes, attempts
 
-    measured, files, _ = _ask(sandbox, {"do": "measure", "material": material, "probes": list(probes)}, shapes, timeout, MAX_FILES)
-    parts = measured.get("parts")
+
+def _overlaps(found, names):
+    _need(isinstance(found, list) and len(found) <= 200 and all(
+        isinstance(c, list) and len(c) == 5 and all(type(i) is int and 0 <= i < len(names) for i in c[:2]) and _number(c[2])
+        and _vector(c[3]) and _vector(c[4]) for c in found), "重なりの一覧")
+    return [(names[a], names[b], *rest) for a, b, *rest in found]
+
+
+def build_code(sandbox, code, params=None, material="steel", timeout=60, checked=True, probes=(), clashes=False):
+    """{"params", "frames", "parts": [{"name", "material", "glb", "step", 計測値…}], "blocks", "groups", "clashes", "attempts"}。
+
+    失敗は CodeError（コードを直せばよい）か SandboxError（この PC では動かせない）。
+    probes は、形に通して中身のある区間を測る線と円（code_worker.probe_shape）。どの部品にも同じ物を通す。
+    checked=False は構文検査を外す。隔離だけで守れているかの試験に使う。
+    clashes を付けると、部品どうしの重なりも測る。[(名前, 名前, 体積 mm3, 最小の角, 大きさ)]。
+    """
+    made, shapes, attempts = run_code(sandbox, code, params, material, timeout, checked)
+    names = made["parts"]
+    measured, files, _ = _ask(sandbox, {"do": "measure", "materials": made["materials"], "probes": list(probes), "clashes": bool(clashes)},
+                              shapes[:len(names)], timeout, MAX_FILES)
+    parts, overlaps = measured.get("parts"), measured.get("clashes")
     _need(isinstance(parts, list) and len(parts) == len(names) and len(files) == 2 * len(names), "計測値の数")
+    overlaps = _overlaps(overlaps, names)
     result = []
     for i, (name, m) in enumerate(zip(names, parts)):
-        _need(isinstance(m, dict) and all(_vector(m.get(k)) for k in ("size", "min", "center"))
-              and all(_number(m.get(k)) and m[k] > 0 for k in ("volume", "mass", "solids", "faces", "triangles"))
-              and type(m.get("valid")) is bool and isinstance(m.get("cylinders"), list)
-              and len(m["cylinders"]) <= MAX_CYLINDERS and all(map(_cylinder, m["cylinders"]))
-              and isinstance(m.get("probes"), list) and len(m["probes"]) == len(probes) and all(map(_runs, m["probes"])), "計測値")
+        _need(_sizes(m) and isinstance(m.get("probes"), list) and len(m["probes"]) == len(probes) and all(map(_runs, m["probes"])), "計測値")
         glb, step = files[2 * i:2 * i + 2]
         _check_glb(glb)
         _need(step.startswith(b"ISO-10303-21;"), "STEP の形式")
-        result.append({"name": name, "glb": glb, "step": step, **{k: m[k] for k in (
+        result.append({"name": name, "material": made["materials"][i], "glb": glb, "step": step, **{k: m[k] for k in (
             "size", "min", "center", "volume", "mass", "solids", "faces", "triangles", "valid", "cylinders", "probes")}})
-    return {"params": used, "frames": frames, "parts": result, "attempts": attempts}
+    return {"params": made["params"], "frames": made["frames"], "parts": result, "attempts": attempts,
+            "clashes": overlaps, "blocks": {n: {"at": v["at"], "parts": v["parts"]} for n, v in made["blocks"].items()}, "groups": made["groups"]}
+
+
+class EditSession:
+    """画面で編集している間、隔離したプロセスを 1 つ使い続ける。返事はコードの物と同じに確かめる。"""
+
+    def __init__(self, sandbox, names, materials, shapes, blocks, groups):
+        self._worker = sandbox.worker()
+        self._files = {}  # 番号 → .glb
+        self._call({"do": "load", "parts": names, "materials": materials, "blocks": blocks, "groups": groups}, shapes)
+
+    def _call(self, message, blobs=(), timeout=60):
+        answer, files = self._worker.ask(message, blobs, timeout, MAX_FILES)
+        if answer.get("ok") is not True:
+            raise CodeError(str(answer.get("error", "作れませんでした"))[:2000])
+        return answer, files
+
+    def edit(self, edits, material):
+        """{"parts": [{"name", "material", "glb", 計測値…}], "blocks"（"shapes": [{"material", "glb"}] つき）, "groups", "failed": {"index", "error"} か None}。"""
+        answer, files = self._call({"do": "edit", "edits": edits, "material": material})
+        parts, failed, files = answer.get("parts"), answer.get("failed"), iter(files)
+        _need(isinstance(parts, list) and len(parts) <= MAX_PARTS, "部品の数")
+        _need(failed is None or isinstance(failed, dict) and type(failed.get("index")) is int and isinstance(failed.get("error"), str), "失敗の理由")
+        result = []
+
+        def shape(p):
+            _need(isinstance(p, dict) and isinstance(p.get("material"), str) and p["material"] in catalog.MATERIALS and type(p.get("number")) is int, "形の番号")
+            if p.get("file") is True:
+                glb = next(files, b"")
+                _check_glb(glb)
+                self._files[p["number"]] = glb
+            _need(p["number"] in self._files, ".glb")
+            return {"material": p["material"], "glb": self._files[p["number"]]}
+        for p in parts:
+            _need(_sizes(p) and isinstance(p.get("name"), str) and _NAME.match(p["name"]), "計測値")
+            result.append({"name": p["name"], **shape(p), **{k: p[k] for k in (
+                "size", "min", "center", "volume", "mass", "solids", "faces", "triangles", "valid")}})
+        made = _blocks(answer, {p["name"] for p in result})
+        for n, v in made["blocks"].items():
+            shapes = answer["blocks"][n].get("shapes")
+            _need(isinstance(shapes, list) and len(shapes) == len(v["parts"]), "ブロックの形")
+            v["shapes"] = list(map(shape, shapes))
+        alive = answer.get("alive")
+        _need(isinstance(alive, list) and all(type(n) is int for n in alive), "番号の一覧")
+        self._files = {n: self._files[n] for n in alive if n in self._files}
+        return {"parts": result, **made, "failed": failed and {"index": failed["index"], "error": failed["error"]}}
+
+    def clashes(self):
+        """今の形の、部品どうしの重なり。[(名前, 名前, 体積 mm3, 最小の角, 大きさ)]。"""
+        answer, _ = self._call({"do": "clash"}, (), 300)
+        names = answer.get("parts")
+        _need(isinstance(names, list) and all(isinstance(n, str) and _NAME.match(n) for n in names), "部品の名前")
+        return _overlaps(answer.get("clashes"), names)
+
+    def running(self):
+        return self._worker.running()
+
+    def close(self):
+        self._worker.close()
