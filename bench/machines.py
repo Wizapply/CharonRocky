@@ -315,8 +315,8 @@ def _stack(m):
     _count("板は 80×60×10 が 2 枚", 2, len(plates))
     shafts = [n for n in m.parts if m.rounds(n, 8, False, "z") and max(m.parts[n]["size"][:2]) < 8 + LENGTH]
     _count("φ8 の軸は 1 本", 1, len(shafts))
-    bearings = [n for n in m.parts if m.rounds(n, 22, False, "z") and m.rounds(n, 8, True, "z")]
-    _count("608 軸受（内径 8、外径 22）は 1 個", 1, len(bearings))
+    bearings = [n for n in m.parts if m.rounds(n, 22, False, "z")]
+    _count("外径 22 の軸受は 1 個", 1, len(bearings))
     left = [n for n in m.parts if n not in (*plates, *shafts, *bearings)]
     bolts = [n for n in left if m.parts[n]["size"][2] > 12]
     nuts = [n for n in left if n not in bolts]
@@ -343,6 +343,7 @@ def _bolted(m):
             same("座（φ22、上の面から深さ 7）", [[0, 0, 7, 0]], [[*holes(upper, 22)[i], c["length"], top - c["at"][2] - c["length"] / 2] for i, c in enumerate(seat)]),
             same("逃がし穴 φ12（両方の板）", [[[0, 0]]] * 2, [holes(n, 12) for n in (lower, upper)]),
             same("軸受の外形と位置（座の底に着く）", [22, 22, 7, [[0, 0]], -7], [*m.parts[bearing]["size"], spots([bearing]), m.parts[bearing]["min"][2] - top]),
+            same("軸受の内径（608 は 8）", 8, min((c["d"] for c in m.parts[bearing]["cylinders"] if c["hole"]), default=0.0)),
             same("ボルトの位置", CORNERS, spots(bolts)),
             same("ボルトの頭の高さ 6 と、首下の長さ 30", [[6, 30]] * 4, heads, 0.05),
             ("ボルトの頭の径（M6 は 9.78〜10.22）", all(9.78 - LENGTH <= w <= 10.22 + LENGTH for w in wide), "9.78〜10.22", show(wide)),

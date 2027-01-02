@@ -12,7 +12,7 @@ from test_chat import finish, settings  # noqa: F401
 from test_design import as_code, as_json
 from test_rocky import call, core  # noqa: F401
 
-from rocky import assembly
+from rocky import assembly, prompt
 from rocky.assembly import Budget, compose, design_assembly, matrix, merge, read
 from rocky.code_build import build_code
 from rocky.design import Design
@@ -103,6 +103,17 @@ def test_placing_on_the_screen_matches_the_code(sandbox):
     m = matrix(at, rot)
     x, y, z = (sum(a * b for a, b in zip(m[i * 4:i * 4 + 4], (0, 0.005, 0, 1))) for i in range(3))   # 部品の重心 (0, 0, 5) mm
     assert [x * 1000, -z * 1000, y * 1000] == pytest.approx(made, abs=1e-6)
+
+
+def test_standard_parts_fit_the_boxes_told_to_the_chief(sandbox):
+    """指示文の表の式を全部作る。表の枠をそのまま書けば、枠の照合に通る。"""
+    table, length = prompt.standards(), 20
+    code = "def build(p):\n    return {'parts': {" + ", ".join(f"'s{i}': {formula.replace(' L,', f' {length},')}" for i, (_, formula, _) in enumerate(table)) + "}}"
+    for (name, formula, box), part in zip(table, build_code(sandbox, code, timeout=300)["parts"], strict=True):
+        box = [[-length if v == "-L" else v for v in pair] for pair in box]
+        rows = assembly.judge_unit({"name": name, "many": "軸受" in name, "box": box}, part)
+        assert all(r["ok"] for r in rows), rows
+        assert f"`{formula}`" in prompt.assembly_prompt()
 
 
 def test_a_unit_out_of_its_box_is_sent_back(sandbox):
