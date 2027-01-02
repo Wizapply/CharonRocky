@@ -11,9 +11,10 @@ REVISION = 2  # 形の作り方を変えたら上げる（作り置きを使い�
 MATERIALS = {
     # 密度 kg/m3、色（sRGB）、金属、粗さ。metal を 1 にすると、映り込む物の少ない Core の
     # シーンでほぼ黒く見えるため、色が分かる値にしている。
-    "steel": {"title": "鋼", "density": 7850, "color": [0.62, 0.64, 0.67], "metal": 0.35, "rough": 0.42},
+    # shear は、ばねに使う線の横弾性係数 (MPa)。ばねに使えない材質には書かない。
+    "steel": {"title": "鋼", "density": 7850, "shear": 78500, "color": [0.62, 0.64, 0.67], "metal": 0.35, "rough": 0.42},
     "aluminium": {"title": "アルミ", "density": 2700, "color": [0.80, 0.81, 0.83], "metal": 0.35, "rough": 0.45},
-    "brass": {"title": "真鍮", "density": 8500, "color": [0.80, 0.65, 0.33], "metal": 0.4, "rough": 0.4},
+    "brass": {"title": "真鍮", "density": 8500, "shear": 39000, "color": [0.80, 0.65, 0.33], "metal": 0.4, "rough": 0.4},
     "iron": {"title": "鋳鉄", "density": 7200, "color": [0.36, 0.38, 0.40], "metal": 0.3, "rough": 0.6},
     "copper": {"title": "銅", "density": 8960, "color": [0.78, 0.47, 0.33], "metal": 0.4, "rough": 0.4},
     "rubber": {"title": "ゴム", "density": 1200, "color": [0.13, 0.13, 0.14], "metal": 0.0, "rough": 0.9},
@@ -34,6 +35,29 @@ WASHER = {"M3": (7, 0.45, 0.55), "M4": (9, 0.7, 0.9), "M5": (10, 0.9, 1.1), "M6"
 # 軸受: 呼び番号 → 内径, 外径, 幅
 BEARING = {"623": (3, 10, 4), "624": (4, 13, 5), "625": (5, 16, 5), "626": (6, 19, 6),
            "608": (8, 22, 7), "6000": (10, 26, 8), "6200": (10, 30, 9)}
+
+
+# ---- 圧縮コイルばね（両端に 1 巻ずつの座巻。クローズドエンド、研削なし）------------------------
+TIGHT = 1.05  # 線どうしの間に残すすき間。密着長のこの倍までしか縮めない
+
+
+def spring_solid(wire_d, coils):
+    """密着長 (mm)。coils は有効巻数。"""
+    return wire_d * (coils + 3)
+
+
+def spring_rate(material, wire_d, outer_d, coils):
+    """ばね定数 (N/mm)。その材質の横弾性係数が無ければ None。"""
+    shear = MATERIALS[material].get("shear")
+    return shear and shear * wire_d ** 4 / (8 * (outer_d - wire_d) ** 3 * coils)
+
+
+def spring_need(wire_d, outer_d, length, coils):
+    """作れない寸法なら ValueError。"""
+    _need(wire_d > 0 and outer_d >= 4 * wire_d, f"ばねの外径（{outer_d:g}）は、線径（{wire_d:g}）の 4 倍以上にしてください")
+    _need(2 <= coils <= 100, f"ばねの有効巻数（{coils:g}）は 2〜100 にしてください")
+    least = spring_solid(wire_d, coils)
+    _need(length >= least * TIGHT - 1e-9, f"ばねの長さ {length:.4g} mm が短すぎます。密着長は {least:.4g} mm（線径 ×（有効巻数 + 3））で、その {TIGHT} 倍の {least * TIGHT:.4g} mm より縮められません")
 
 
 def num(key, title, default, lo, hi, step=1.0, unit="mm", integer=False):
@@ -126,6 +150,21 @@ def _bearing(p):
     return [near("外径", big, 0.02), near("外径（直交）", big, 0.02), near("幅", width, 0.02)]
 
 
+def _spring(p):
+    spring_need(p["wire_d"], p["outer_d"], p["length"], p["coils"])
+    mean, d = p["outer_d"] - p["wire_d"], p["wire_d"]
+    wire = p["coils"] * math.hypot(math.pi * mean, (p["length"] - 3 * d) / p["coils"]) + 2 * math.pi * mean  # 線の長さ
+    volume, slack = math.pi / 4 * d * d * wire, 0.01 + p["outer_d"] * 1e-4
+    return [near("外径", p["outer_d"], slack), near("外径（直交）", p["outer_d"], slack), near("長さ", p["length"], slack),
+            near("体積", volume, volume * 0.02, "mm³")]
+
+
+def _spring_facts(p, material):
+    rate, solid = spring_rate(material, p["wire_d"], p["outer_d"], p["coils"]), spring_solid(p["wire_d"], p["coils"])
+    return [("密着長", f"{solid:.4g} mm（これより縮まない）"),
+            ("ばね定数", f"{rate:.4g} N/mm（密着の手前まで縮めると {rate * (p['length'] - solid * TIGHT):.4g} N）" if rate else "この材質では計算できない")]
+
+
 # expect の先頭 3 つは、外接の箱の X・Y・Z と照合する（shapes の measure）。
 PARTS = {
     "plate": {"title": "穴あき板", "icon": "▭", "group": "template", "material": "aluminium", "expect": _plate, "params": [
@@ -152,12 +191,16 @@ PARTS = {
     "bearing": {"title": "深溝玉軸受", "icon": "◉", "group": "standard", "material": "steel", "expect": _bearing,
                 "note": "Core では 1 つの剛体になり、内輪と外輪は別々には回らない", "params": [
         pick("size", "呼び番号", BEARING, "608")]},
+    "spring": {"title": "圧縮コイルばね", "icon": "🌀", "group": "standard", "material": "steel", "expect": _spring, "facts": _spring_facts,
+               "note": "両端に 1 巻ずつの座巻（研削なし）。単体では伸び縮みしない。動く機械の中で伸び縮みさせるには、AI に頼む", "params": [
+        num("wire_d", "線径", 2, 0.1, 50, 0.1), num("outer_d", "外径", 16, 0.5, 500, 0.5),
+        num("length", "長さ（自由長）", 40, 1, 2000), num("coils", "有効巻数", 6, 2, 100, 0.5, "巻")]},
 }
 
 
 def public():
     """画面へ渡す一覧（関数を除く）。"""
-    parts = [{"id": k, **{a: b for a, b in v.items() if a != "expect"}} for k, v in PARTS.items()]
+    parts = [{"id": k, **{a: b for a, b in v.items() if a not in ("expect", "facts")}} for k, v in PARTS.items()]
     return {"parts": parts, "materials": [{"id": k, **v} for k, v in MATERIALS.items()]}
 
 

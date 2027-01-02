@@ -9,7 +9,8 @@ export const value = (e, at) => typeof e === 'number' ? e : typeof e === 'string
 
 function spot(p, at) {  // 置き場所。図面の座標。motion.py の spot と同じ
   const [a, b, c] = p.rot.map((e) => value(e, at) * Math.PI / 180), turn = new Matrix4().makeRotationZ(c).multiply(new Matrix4().makeRotationY(b)).multiply(new Matrix4().makeRotationX(a));
-  return turn.setPosition(...p.at.map((e) => value(e, at)));
+  turn.setPosition(...p.at.map((e) => value(e, at)));
+  return p.length === undefined ? turn : turn.multiply(new Matrix4().makeScale(1, 1, value(p.length, at)));  // ばねは、高さ 1 の物を伸ばして置く
 }
 
 // 動かす寸法を at にしたときの、今の位置からの動き。部品の名前 → 画面の座標の Matrix4
@@ -84,7 +85,7 @@ export function startMotion({ $, el, viewer, doc, change, clashes, say }) {
       return row;
     }));
     const count = Object.keys(m.parts).length, kinds = Object.entries(KINDS).map(([k, t]) => [t, m.joints.filter((j) => j.type === k).length]).filter(([, n]) => n);
-    $('motionInfo').textContent = '動く部品 ' + count + ' 個' + (kinds.length ? '・' + kinds.map(([t, n]) => t + ' ' + n).join('・') : '') + (m.loose.length ? '・⚠ つながりの無い部品: ' + m.loose.join('、') : '');
+    $('motionInfo').textContent = '動く部品 ' + count + ' 個' + (kinds.length ? '・' + kinds.map(([t, n]) => t + ' ' + n).join('・') : '') + (m.springs?.length ? '・ばね ' + m.springs.length : '') + (m.loose.length ? '・⚠ つながりの無い部品: ' + m.loose.join('、') : '');
     $('motionInfo').title = m.joints.slice(0, 30).map((j) => KINDS[j.type] + ': ' + m.groups[j.b][0] + ' ⇔ ' + (j.a < 0 ? '動かない側' : m.groups[j.a][0])).join('\n');
     apply();
   }

@@ -689,7 +689,7 @@ function renderPalette() {
     if (!out.length) out = [el('div', { className: 'asEmpty', textContent: names.length ? '見つかりません' : 'この図面には、まだブロックがありません。部品をいくつか選んで「🧩 ブロック化」を押すと、ここに入り、同じ物をいくつでも置けます。' })];
   } else {
     out = catalog.parts.filter((p) => (p.title + p.id + (p.note || '')).toLowerCase().includes(q)).sort((a, b) => (b.group === 'standard') - (a.group === 'standard'))
-      .map((p) => tile(el('span', { className: 'ico', textContent: p.icon }), p.title, p.group === 'standard' ? '規格の寸法' : '寸法を変えられる', p.title + '（押して、置く点を指す）' + (p.note ? '\n' + p.note : ''), () => newDesign(p.id)));
+      .map((p) => tile(el('span', { className: 'ico', textContent: p.icon }), p.title, p.params.some((d) => d.type === 'choice') ? '規格の寸法' : '寸法を変えられる', p.title + '（押して、置く点を指す）' + (p.note ? '\n' + p.note : ''), () => newDesign(p.id)));
     if (!out.length) out = [el('div', { className: 'asEmpty', textContent: '見つかりません' })];
   }
   $('assetList').replaceChildren(...out);

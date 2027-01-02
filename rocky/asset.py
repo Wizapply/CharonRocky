@@ -66,6 +66,37 @@ def recenter(data):
     return bytes(out), {"origin": [float(v) for v in origin], "bottom": float(-low[1]), "radius": float((high - low).max() / 2)}
 
 
+def halve(data, origin, at, axis):
+    """.glb を、at を通り axis に垂直な面で 2 つに分ける。[(.glb, recenter と同じ物と "share"（表面積の割合）)]。下（axis の手前）が先。
+
+    Core で伸び縮みするばねに使う。切り口はふさがない。at は図面の座標 (m、Y が上)、origin は data の原点の、図面での位置。
+    """
+    import numpy as np
+
+    size = struct.unpack_from("<I", data, 12)[0]
+    doc, start = json.loads(data[20:20 + size]), 20 + size + 8
+    points, normals, index = (np.frombuffer(data, kind, count * doc["accessors"][k]["count"], start + doc["bufferViews"][k]["byteOffset"]).reshape(-1, 3)
+                              for k, (kind, count) in enumerate((("<f4", 3), ("<f4", 3), ("<u4", 1))))
+    corners = points[index].astype(float) + origin
+    upper, areas = (corners.mean(axis=1) - at) @ axis > 0, np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1)
+    out = []
+    for side in (~upper, upper):
+        used, fresh = np.unique(index[side], return_inverse=True)
+        blobs = [(points[used] + origin).astype("<f4").tobytes(), normals[used].tobytes(), fresh.astype("<u4").tobytes()]
+        new, offset = json.loads(json.dumps(doc)), 0
+        for k, (blob, count) in enumerate(zip(blobs, (len(used), len(used), fresh.size))):
+            new["bufferViews"][k] |= {"byteOffset": offset, "byteLength": len(blob)}
+            new["accessors"][k]["count"] = count
+            offset += len(blob)
+        new["buffers"][0]["byteLength"] = offset
+        head = json.dumps(new, separators=(",", ":")).encode()
+        head += b" " * (-len(head) % 4)
+        glb = struct.pack("<4sII", b"glTF", 2, 28 + len(head) + offset) + struct.pack("<I4s", len(head), b"JSON") + head + struct.pack("<I4s", offset, b"BIN\0") + b"".join(blobs)
+        moved, place = recenter(glb)
+        out.append((moved, {**place, "share": float(areas[side].sum() / areas.sum())}))
+    return out
+
+
 @dataclass
 class Source:
     """設計の正本。code が空なら、何もない所から edits だけで作った物。"""

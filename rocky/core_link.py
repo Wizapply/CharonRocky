@@ -12,7 +12,7 @@ import urllib.request
 from urllib.parse import quote, urlencode
 from xml.sax.saxutils import quoteattr, unescape
 
-from .asset import parts_of
+from .asset import halve, parts_of
 from .hull import weigh
 
 API_VERSION = 1
@@ -115,6 +115,8 @@ class CoreLink:
         parts = parts_of(build)
         if replace and len(parts) > 1:
             raise CoreError("部品が複数ある設計は、仮の箱と入れ替えられません。入れ替えずに配置してください")
+        if machine:
+            parts, glbs, machine = split_springs(parts, glbs, machine)
         prefix, info = self._editor()
         # 対応していない Core は replace を読まずに部品を足してしまうので、送らない。
         if replace and info.get("replace") is not True:
@@ -160,6 +162,8 @@ class CoreLink:
     def export_scene(self, design, version, build, glbs, machine=None):
         """この設計だけの独立したシーンを置く。開いているシーンには触らない。machine があれば、動く機械として。"""
         parts, many = parts_of(build), len(parts_of(build)) > 1
+        if machine:
+            parts, glbs, machine = split_springs(parts, glbs, machine)
         prefix, _ = self._editor()
         meshes = self._models(prefix, design, version, parts, glbs)
         scene = mesh_name(design, version, build)
@@ -214,6 +218,27 @@ def _n(values):
 def _turned(v):
     """図面の向き（Z が上）を Core の向き（Y が上）に。"""
     return v[0], v[2], -v[1]
+
+
+def split_springs(parts, glbs, machine):
+    """伸び縮みするばねを上下の半分に分け、それぞれを端の部品と一緒に動かす。(parts, glbs, machine)。
+
+    Core は形を伸ばせない。縮むと真ん中で重なり、伸びると少し開く（Core のサスペンションの見本と同じ見せ方）。力は出さない。
+    """
+    parts, glbs, groups = list(parts), list(glbs), [list(g) for g in machine["groups"]]
+    for s in machine["springs"]:
+        i = next(k for k, p in enumerate(parts) if p["name"] == s["name"])
+        whole, glb, used, halves = parts.pop(i), glbs.pop(i), {p["name"] for p in parts}, []
+        for (data, place), end, to in zip(halve(glb, whole["origin"], [v / 1000 for v in _turned(s["at"])], _turned(s["axis"])), ("low", "high"), s["ends"]):
+            name = f"{s['name']}_{end}"
+            while name in used:
+                name += "_"
+            halves.append({**whole, **place, "name": name, "mass": whole["mass"] * place["share"], "sha": hashlib.sha256(data).hexdigest()})
+            glbs.append(data)
+            if to >= 0:
+                groups[to].append(name)
+        parts += halves
+    return parts, glbs, {**machine, "groups": groups}
 
 
 def _bodies(machine, parts, glbs):

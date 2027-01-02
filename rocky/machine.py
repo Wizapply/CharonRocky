@@ -88,11 +88,13 @@ class _Freedom:
 
 
 def plan(assembly, params, edits=()):
-    """{"groups", "joints", "drivers": [{…, "joint", "by": 動き}], "gears": [{"a", "b", "ratio"}], "follows": [{"joint", "by": [(動かす寸法の番号, 動き)]}]}。
+    """{"groups", "joints", "drivers": [{…, "joint", "by": 動き}], "gears": [{"a", "b", "ratio"}], "follows": [{"joint", "by": [(動かす寸法の番号, 動き)]}],
+    "springs": [{"name", "at", "axis", "ends": [下の端が付く組, 上の端が付く組]}]}。
 
     動く機械でなければ None。関節では表せなければ MachineError。
     joint、a、b は joints の番号。動きは、傾き（動かす寸法 1 あたり）か、[[動かす寸法, 関節の位置], …]。
     gears の ratio は、b の回転 ÷ a の回転（負は逆回り）。
+    springs は伸び縮みするばね。at は真ん中で、-1 は動かない側。伸び縮みしない物は入れない（どれかの組に入るか、動かない部品になる）。
     """
     ready = moves.ready(assembly, params)
     if not ready:
@@ -106,6 +108,17 @@ def plan(assembly, params, edits=()):
     groups, links, drivers = found["groups"], found["joints"], motion["drivers"]
     if not groups:
         raise MachineError("動く部品が残っていません")
+
+    springs = []
+    for s in found["springs"]:
+        ends, (low, high) = [e["to"][:1] for e in s["ends"]], (e["at"] for e in s["ends"])
+        if not all(ends):
+            raise MachineError(f"ばね（{s['name']}）の端が、どの部品とも一緒に動かないので、関節にできません")
+        both = [i for i in s["ends"][0]["to"] if i in s["ends"][1]["to"]]
+        if both == [-1]:
+            continue  # 動かない側に置いたままのばね
+        length = math.dist(low, high)
+        springs.append({"name": s["name"], "at": [(a + b) / 2 for a, b in zip(low, high)], "axis": [(b - a) / length for a, b in zip(low, high)], "ends": [both[0]] * 2 if both else [e[0] for e in ends]})
 
     def rel(joint, now):
         ways = [moves.STILL if k < 0 else now.get(groups[k][0], moves.STILL) for k in (joint["a"], joint["b"])]
@@ -189,7 +202,7 @@ def plan(assembly, params, edits=()):
             gears.append(gear)
         else:
             follows.append({"joint": i, "by": by})
-    return {"groups": groups, "joints": links, "drivers": motors, "gears": gears, "follows": follows}
+    return {"groups": groups, "joints": links, "drivers": motors, "gears": gears, "follows": follows, "springs": springs}
 
 
 def _at(by, driver, value):

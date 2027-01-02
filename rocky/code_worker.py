@@ -143,11 +143,12 @@ def _names():
     from bd_warehouse.fastener import HexNut, PlainWasher, SocketHeadCapScrew
     from bd_warehouse.gear import SpurGear
 
+    from .shapes import CompressionSpring
     from .solid import apply_edits
 
     def no_text(*args, **kwargs):
         raise CodeError("Text は使えません。隔離の中からは、この PC のフォントを読めません")
-    standard = (SingleRowDeepGrooveBallBearing, HexNut, PlainWasher, SocketHeadCapScrew, SpurGear)
+    standard = (SingleRowDeepGrooveBallBearing, HexNut, PlainWasher, SocketHeadCapScrew, SpurGear, CompressionSpring)
     return {**names, **{k.__name__: k for k in standard}, "Text": no_text, "math": math, "expect": expect,
             "apply_edits": apply_edits}
 
@@ -220,22 +221,22 @@ def _remember(make):
     """部品 1 つを作る関数（組立のコードの unit_…）を包む。読んだ寸法がどれも前と同じなら、前の形を返す。"""
     import build123d as b
     from OCP.TopLoc import TopLoc_Location
-    made = []  # [(読んだ寸法, 形, そのときの中身)]。新しい順
+    made = []  # [(読んだ寸法, 形, そのときの中身, 寸法のほかの引数)]。新しい順
 
     def again(*args):
-        if len(args) != 1 or type(args[0]) is not _Seen:
+        if not args or type(args[0]) is not _Seen or not all(map(_number, args[1:])):
             return make(*args)
-        p = args[0]
-        for read, shape, was in made:
-            if all(dict.get(p, k, made) == v for k, v in read.items()) and was.IsEqual(shape.wrapped):  # 後でその場で動かされた形は使わない
+        p, more = args[0], args[1:]  # more は、ばねの長さ
+        for read, shape, was, rest in made:
+            if rest == more and all(dict.get(p, k, made) == v for k, v in read.items()) and was.IsEqual(shape.wrapped):  # 後でその場で動かされた形は使わない
                 p.reads.update(read)
                 return shape
         outer, wrote, p.reads, p.wrote = p.reads, p.wrote, set(), False
         try:
-            shape = make(p)
+            shape = make(p, *more)
             if isinstance(shape, b.Shape) and shape.wrapped is not None and not p.wrote:
-                made.insert(0, ({k: dict.get(p, k) for k in p.reads}, shape, shape.wrapped.Moved(TopLoc_Location())))
-                del made[4:]
+                made.insert(0, ({k: dict.get(p, k) for k in p.reads}, shape, shape.wrapped.Moved(TopLoc_Location()), more))
+                del made[4 if not more else 32:]
         finally:
             p.reads |= outer
             p.wrote |= wrote
@@ -429,12 +430,12 @@ def _geometry(shape):
     if not solids:
         raise CodeError("立体がありません（面や線だけになっています）")
     low, size = _extent(shape)
-    each = [(s.volume, s.center()) for s in solids]
+    each = [shapes.bulk(s) for s in solids]
     volume = sum(v for v, _ in each)
     if not volume > 0:
         raise CodeError("体積がありません")
-    mesh = shapes.tessellate(shape, max(0.01, min(0.1, max(size) / 1000)), 0.2)
-    return {"size": size, "min": low, "volume": volume, "center": [sum(getattr(c, a) * v for v, c in each) / volume for a in "XYZ"],
+    mesh = shapes.tessellate(shape, *shapes.fineness(shape, size))
+    return {"size": size, "min": low, "volume": volume, "center": [sum(c[i] * v for v, c in each) / volume for i in range(3)],
             "solids": len(solids), "faces": len(shape.faces()), "valid": bool(shape.is_valid), "triangles": len(mesh[2]), "cylinders": []}, mesh
 
 
@@ -622,24 +623,54 @@ def sweep(shapes, poses, seconds):
     """動かした姿勢ごとの重なり。poses は [{番号: 今の位置からの動き（3 行 4 列を並べた 12 個の数）}]。([[姿勢, 番号, 番号, 体積, 最小の角, 大きさ]], 測り終えた姿勢の数)。
 
     互いの位置が今と変わらない組（動かない物どうし、一緒に動く物どうし）は、今の姿勢で測ってあるので見ない。
+    ばねは、軸の向きに伸び縮みした動きで届く。
     """
-    from OCP.gp import gp_Trsf
+    import build123d as b
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_Copy, BRepBuilderAPI_GTransform
+    from OCP.gp import gp_GTrsf, gp_Trsf
     from OCP.TopLoc import TopLoc_Location
 
     from .solid import placed
-    end, found, done = time.monotonic() + seconds, [], 0
+    end, found, done, bare = time.monotonic() + seconds, [], 0, {}
     for number, pose in enumerate(poses):
         now, ways = list(shapes), {}
         for key, way in pose.items():
-            turn, i = gp_Trsf(), int(key)
-            turn.SetValues(*way)
-            now[i], ways[i] = placed(shapes[i], TopLoc_Location(turn)), way
+            i, ways[int(key)] = int(key), way
+            if all(abs(sum(way[4 * r + c] * way[4 * r + k] for r in range(3)) - (c == k)) < 1e-6 for c in range(3) for k in range(3)):
+                turn = gp_Trsf()
+                turn.SetValues(*way)
+                now[i] = placed(shapes[i], TopLoc_Location(turn))
+            else:
+                turn = gp_GTrsf()
+                for r in range(3):
+                    for c in range(4):
+                        turn.SetValue(r + 1, c + 1, way[4 * r + c])
+                if i not in bare:  # 三角形に分けた後の形を伸び縮みさせると、形状カーネルが落ちる。三角形の無い写しを使う
+                    bare[i] = BRepBuilderAPI_Copy(shapes[i].wrapped, True, False).Shape()
+                now[i] = b.Compound.cast(BRepBuilderAPI_GTransform(bare[i], turn, True).Shape())
         rows = clashes(now, lambda i, k: (i in ways or k in ways) and not (i in ways and k in ways and all(abs(a - c) < 1e-7 for a, c in zip(ways[i], ways[k]))), end)
         if rows is None:
             break
         found += [[number, *r] for r in rows]
         done += 1
     return sorted(found, key=lambda f: -f[3])[:1000], done
+
+
+def reach(shapes, ring):
+    """ばねの端の輪 {"at", "axis", "r", "with": [番号]} から、近くの部品までの距離の、いちばん短い物 [番号, mm]。無ければ None。"""
+    import build123d as b
+    from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+    edge, best = b.Edge.make_circle(ring["r"], b.Plane(tuple(ring["at"]), z_dir=tuple(ring["axis"]))), None
+    box = edge.bounding_box()
+    for i in ring["with"]:
+        other = shapes[i].bounding_box()
+        if all(max(getattr(box.min, x) - getattr(other.max, x), getattr(other.min, x) - getattr(box.max, x)) < (best[1] if best else 50) for x in "XYZ"):
+            far = BRepExtrema_DistShapeShape(edge.wrapped, shapes[i].wrapped)
+            if far.IsDone() and (best is None or far.Value() < best[1]):
+                best = [i, far.Value()]
+                if best[1] < 1e-6:
+                    break
+    return best
 
 
 def measure(job, blobs):
@@ -659,7 +690,7 @@ def measure(job, blobs):
         files += [glb, step.getvalue()]
     hits = clashes(shapes) if job["clashes"] else []
     swept, done = sweep(shapes, job["poses"], job["seconds"]) if job["poses"] else ([], 0)
-    return {"parts": parts, "clashes": hits, "sweep": swept, "swept": done}, files
+    return {"parts": parts, "clashes": hits, "sweep": swept, "swept": done, "rings": [reach(shapes, r) for r in job["rings"]]}, files
 
 
 # ---- 画面で編集している間、続けて使う ---------------------------------------------------

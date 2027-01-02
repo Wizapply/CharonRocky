@@ -32,6 +32,10 @@ def all_specs():
     yield {"part": "plate", "params": {"nx": 1, "ny": 1, "hole": 10, "corner": 5}}  # 角の丸みと穴が同じ半径
     yield {"part": "shaft", "params": {"d1": 10, "d2": 10}}
     yield {"part": "spur_gear", "params": {"teeth": 17, "module": 1, "bore": 5}}
+    yield {"part": "spring", "params": {"wire_d": 1, "outer_d": 8, "length": 60, "coils": 30}}      # 巻数が多い
+    yield {"part": "spring", "params": {"wire_d": 12, "outer_d": 110, "length": 300, "coils": 7}}
+    yield {"part": "spring", "params": {"wire_d": 2, "outer_d": 8, "length": 10.5, "coils": 2}}     # いちばん縮めた所
+    yield {"part": "spring", "params": {"wire_d": 0.2, "outer_d": 3, "length": 10, "coils": 4.5}}
 
 
 @pytest.mark.parametrize("spec", list(all_specs()), ids=lambda s: s["part"] + "-" + "-".join(map(str, s["params"].values())))
@@ -60,10 +64,19 @@ def test_glb_is_metres_y_up_and_rests_on_its_bottom(kernel):
     {"part": "plate", "params": {"hole": 30}}, {"part": "plate", "params": {"nx": 20}},
     {"part": "plate", "params": {"corner": 24, "margin": 5}}, {"part": "bracket", "params": {"hole": 25}},
     {"part": "hex_nut", "params": {"size": "M7"}}, {"part": "spur_gear", "params": {"bore": 39}},
+    {"part": "spring", "params": {"outer_d": 7.5}}, {"part": "spring", "params": {"length": 18.8}},
 ])
 def test_bad_specs_are_refused(spec):
     with pytest.raises(ValueError):
         catalog.normalize(spec)
+
+
+def test_spring_rate_is_told(kernel):
+    """k = G d⁴ / (8 D³ n)。線径 2、中心径 14、6 巻の鋼線を、手で計算した値。"""
+    told = {c["name"]: c["text"] for c in kernel.build({"part": "spring"})["checks"]}
+    assert told["ばね定数"].startswith("9.536 N/mm") and told["密着長"].startswith("18 mm")
+    assert catalog.spring_rate("steel", 2, 16, 6) == pytest.approx(78500 * 16 / (8 * 2744 * 6))
+    assert catalog.spring_rate("brass", 2, 16, 6) < catalog.spring_rate("steel", 2, 16, 6) / 1.9 and catalog.spring_rate("pom", 2, 16, 6) is None
 
 
 def test_worker_timeout_kills_it_and_the_next_build_works(kernel, tmp_path):
@@ -193,6 +206,10 @@ REQUESTS = [
     ("M6ボルト用の平座金", "washer", {"size": "M6"}),
     ("深溝玉軸受 6200ZZ", "bearing", {"size": "6200"}),
     ("bearing 10x30x9 mm", "bearing", {"size": "6200"}),
+    ("圧縮コイルばね、線径1.5、外径12、自由長30、有効巻数7", "spring", {"wire_d": 1.5, "outer_d": 12, "length": 30, "coils": 7}),
+    ("compression spring, wire diameter 2 mm, outer diameter 20 mm, free length 50 mm, 7 active coils", "spring", {"wire_d": 2, "outer_d": 20, "length": 50, "coils": 7}),
+    ("ピアノ線のばね 線径1.5mm 内径12mm 長さ30mm 総巻数8", "spring", {"wire_d": 1.5, "outer_d": 15, "length": 30, "coils": 6}),
+    ("φ20のばね 線径2 長さ50 7巻", "spring", {"wire_d": 2, "outer_d": 20, "length": 50, "coils": 7}),
     ("plate 90x45x6mm with 3.4 mm holes", "plate", {"width": 90, "depth": 45, "thickness": 6, "hole": 3.4}),
 ]
 
@@ -212,6 +229,7 @@ def test_requests_are_read_without_losing_a_number(text, part, given):
     ("歯車と軸のセット", "決められません"), ("平歯車 外径44 モジュール2", "読み取っていない数があります: 44"),
     ("平歯車 歯数500", "歯数は 12〜120"), ("M7ナット", "M7 は作れません"), ("ステンレスの平歯車 モジュール1", "登録がありません"),
     ("板 穴7個", "穴 7 個"), ("段付き軸 太い側の径12 細い側の径8 全長60", "段の位置"), ("ナット M6x0.75", "ピッチ 0.75"),
+    ("引張ばね 線径1", "まだ作れません"), ("板ばね 厚さ1", "まだ作れません"), ("M6のばね座金", "まだ作れません"), ("ばね 線径3 外径10", "4 倍以上"),
 ])
 def test_what_cannot_be_read_is_said(text, word):
     assert word in " / ".join(suggest(text)["notes"])

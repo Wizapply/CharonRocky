@@ -30,6 +30,7 @@ from .sandbox import SandboxError
 MAX_UNITS = 40
 MAX_PLACES = 120
 SLACK = 0.1  # mm。枠からはみ出してよい量
+SPRING = ("wire_d", "outer_d", "coils", "free")  # ばねの寸法。線径、外径、有効巻数、自由長
 _NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,31}$")
 
 
@@ -81,6 +82,15 @@ def read(data, request="", old=None):
         name = u["name"]
         _need(name not in names, f"units の {name} が 2 回出てきます")
         names.add(name)
+        spring = u.get("spring") or None
+        if spring:
+            _need(isinstance(spring, dict) and set(spring) == set(SPRING) and all(map(_formula, spring.values())),
+                  f'{name}: spring は {{"wire_d": 線径, "outer_d": 外径, "coils": 有効巻数, "free": 自由長}} にしてください')
+            try:
+                spring = {k: plans.calculate(spring[k], params) for k in SPRING}
+            except plans.PlanError as e:
+                raise plans.PlanError(f"{name} の spring: {e}") from e
+            u = {"spec": "圧縮コイルばね。底の中心が原点で、+Z へ伸びる。形は Rocky が作る。", **u, "box": [[-spring["outer_d"] / 2, spring["outer_d"] / 2]] * 2 + [[0, spring["free"]]]}
         _need(isinstance(u.get("spec"), str) and len(u["spec"]) >= 20, f"{name}: spec に、形の説明を詳しく書いてください")
         material = u.get("material", "steel")
         _need(isinstance(material, str) and material in catalog.MATERIALS, f"{name}: material は次のどれかです: " + ", ".join(catalog.MATERIALS))
@@ -98,21 +108,25 @@ def read(data, request="", old=None):
         for at in place:
             _need(isinstance(at, dict) and isinstance(at.get("name"), str) and bool(_NAME.match(at["name"])) and _triple(at.get("at"))
                   and _triple(at.get("rot", [0, 0, 0])), f'{name}: place は {{"name": "英数字", "at": [x, y, z], "rot": [x, y, z]}} の並びにしてください')
+            _need(("length" in at) == bool(spring) and (not spring or _formula(at["length"])), f"{at['name']}: " + ("ばねは、place に length（両端の間の長さ）が要ります" if spring else "length は、ばね（spring のある部品）の place にだけ書けます"))
             _need(at["name"] not in places, f"place の名前 {at['name']} が 2 回出てきます")
             places.add(at["name"])
             try:
                 ready.append({"name": at["name"], "at": [plans.calculate(v, params) for v in at["at"]],
-                              "rot": [plans.calculate(v, params) for v in at.get("rot", [0, 0, 0])]})
+                              "rot": [plans.calculate(v, params) for v in at.get("rot", [0, 0, 0])], **({"length": plans.calculate(at["length"], params)} if spring else {})})
             except plans.PlanError as e:
                 raise plans.PlanError(f"{at['name']} の置き場所: {e}") from e
+            if spring:
+                motion.fit(at["name"], {**spring, "length": ready[-1]["length"]})
         done.append({"name": name, "title": str(u.get("title") or name)[:60], "material": material, "spec": u["spec"][:6000], "box": box,
-                     "many": u.get("many") is True, "place": ready})
+                     "many": u.get("many") is True, "place": ready, "spring": spring})
     _need(len(places) <= MAX_PLACES, f"置く部品は合わせて {MAX_PLACES} 個までです（今 {len(places)} 個）")
     contacts = data.get("contacts", [])
     _need(isinstance(contacts, list) and all(isinstance(c, list) and len(c) == 3 and all(isinstance(t, str) for t in c) for c in contacts),
           'contacts は [["部品", "部品", "重なってよい理由"]] にしてください')
     moving = motion.read(data, params)
     used = [*params.values(), *(len(u["place"]) for u in done), len(places), *(d[k] for d in (moving or {"drivers": []})["drivers"] for k in ("min", "max")),
+            *(v for u in done if u["spring"] for v in (*u["spring"].values(), *(p["length"] for p in u["place"]))),
             *(n for u in done for n in plans.request_numbers(f"{u['title']} {u['spec']}"))]  # 「軸 2 本」のように、説明に書いて使う数もある
     return {"title": title, "origin": str(origin)[:300], "params": params, "sources": sources, "labels": labels, "units": done,
             "contacts": [c[:3] for c in contacts], "motion": moving,
@@ -143,6 +157,9 @@ def merge(data, change):
             data["units"].append(known[name])
             write[name] = ""
         else:
+            if u.get("spring") and not known[name].get("spring"):  # 固まった形だったときの「重なってよい」は、伸び縮みするばねには要らない
+                old = {name, *(p.get("name") for p in known[name].get("place", []) if isinstance(p, dict))}
+                data["contacts"] = [c for c in data.get("contacts", []) if not (isinstance(c, list) and old & set(map(str, c[:2])))]
             known[name].update({k: v for k, v in u.items() if k != "name"})
             if "spec" in u or "box" in u:
                 write[name] = "説明か枠が変わりました。今のコードを、新しい説明に合わせて直してください。"
@@ -153,7 +170,7 @@ def merge(data, change):
         for u in data["units"]:
             u["place"] = [p for p in u["place"] if p not in places]
         data["units"] = [u for u in data["units"] if u["place"]]
-    left = {u["name"] for u in data["units"]}
+    left = {u["name"] for u in data["units"] if not u.get("spring")}  # ばねの形は Rocky が作るので、書き直させない
     for name, why in rewrite.items():
         _need(name in left and isinstance(why, str) and why, f"rewrite の {name} がありません")
         write[name] = why
@@ -186,20 +203,24 @@ def _python(formula):
 
 def compose(data, codes, ready):
     """できた部品だけで、そのまま動くコードにする。data は AI が書いた組立図、ready は read の結果。"""
-    units = [u for u in data["units"] if codes.get(u["name"])]
+    units = [u for u in data["units"] if u.get("spring") or codes.get(u["name"])]
     text = [f"# 組立: {ready['title']}".replace("\n", " "), f"PARAMS = {ready['params']!r}", ""]
     for u in units:
+        if spring := u.get("spring"):
+            text += ["", f"def unit_{u['name']}(p, length):", f"    # {u.get('title', u['name'])}".replace("\n", " "),
+                     f"    return CompressionSpring({_python(spring['wire_d'])}, {_python(spring['outer_d'])}, length, {_python(spring['coils'])})", ""]
+            continue
         text += ["", f"def unit_{u['name']}(p):", f"    # {u.get('title', u['name'])}".replace("\n", " "), textwrap.indent(codes[u["name"]].strip("\n"), "    "),
                  "    return make(p)", ""]
     text += ["", "def build(p):"]
-    text += [f"    {u['name']}_shape = unit_{u['name']}(p)" for u in units]
+    text += [f"    {u['name']}_shape = unit_{u['name']}(p)" for u in units if not u.get("spring")]
     text += ['    return {"parts": {']
     for u in units:
         for at in u["place"]:
             x, y, z = map(_python, at["at"])
             turn = [_python(v) for v in at.get("rot", [0, 0, 0])]
             rot = "".join(f"Rot({', '.join(turn[i] if k == i else '0' for k in range(3))}) * " for i in (2, 1, 0) if turn[i] not in ("0", "0.0"))
-            text.append(f'        "{at["name"]}": Pos({x}, {y}, {z}) * {rot}{u["name"]}_shape,')
+            text.append(f'        "{at["name"]}": Pos({x}, {y}, {z}) * {rot}' + (f'unit_{u["name"]}(p, {_python(at["length"])}),' if u.get("spring") else f'{u["name"]}_shape,'))
     text += ['    }, "materials": {']
     text += [f'        "{at["name"]}": "{u.get("material", "steel")}",' for u in units for at in u["place"]]
     return "\n".join(text + ["    }}", ""])
@@ -210,9 +231,9 @@ def titles(assembly):
     return {at["name"]: str(u.get("title") or u["name"])[:60] for u in assembly["data"]["units"] for at in u["place"]} if assembly else {}
 
 
-def matrix(at, rot):
-    """部品の置き場所を、画面の座標（m、Y が上）の 4×4 の行列にする。x、y、z の順に、動かない軸のまわりに回す。"""
-    m = motion.spot(at, rot)
+def matrix(at, rot, long=1):
+    """部品の置き場所（long は、ばねの伸び）を、画面の座標（m、Y が上）の 4×4 の行列にする。x、y、z の順に、動かない軸のまわりに回す。"""
+    m = [[a, b, c * long, d] for a, b, c, d in motion.spot(at, rot)]
     # 画面の (X, Y, Z) = CAD の (x, z, -y)
     way, sign = (0, 2, 1), (1, 1, -1)
     rows = [[sign[i] * sign[k] * m[way[i]][way[k]] for k in range(3)] + [sign[i] * at[way[i]] / 1000] for i in range(3)]
@@ -276,6 +297,22 @@ def judge_motion(ready, built, tried, links):
                    for n in links["loose"]]
 
 
+def judge_springs(data, ready, built, rings):
+    """ばねの両端が、一緒に動く部品に触れているか。長さの範囲は read で確かめてあるので、ここでは値を知らせる。"""
+    rows = []
+    for ring, found in zip(rings, built["rings"], strict=True):
+        got = "一緒に動く部品が無い（端の位置、長さ、傾きの式が、支える部品と合っていない）" if not ring["with"] else "近くに部品が無い" if not found else f"{found[0]} まで {found[1]:.3g} mm"
+        rows.append({"part": ring["part"], "name": f"ばねの{ring['end']}の端が、支える部品に触れている", "ok": bool(found) and found[1] <= SLACK, "want": f"0〜{SLACK:g} mm", "got": got})
+    spans = motion.lengths(data, ready["params"], ready["motion"])
+    for u in ready["units"]:
+        if s := u["spring"]:
+            low, high = min(spans[p["name"]][0] for p in u["place"]), max(spans[p["name"]][1] for p in u["place"])
+            rate = catalog.spring_rate(u["material"], s["wire_d"], s["outer_d"], s["coils"])
+            force = f"。ばね定数 {rate:.4g} N/mm、力 {rate * (s['free'] - high):.4g}〜{rate * (s['free'] - low):.4g} N" if rate else ""
+            rows.append({"part": u["name"], "name": "ばねの長さが、密着長と自由長の間", "ok": True, "want": f"{catalog.spring_solid(s['wire_d'], s['coils']):.4g}〜{s['free']:.4g} mm", "got": f"{low:.4g}〜{high:.4g} mm{force}"})
+    return rows
+
+
 def hand_clashes(assembly, built):
     """手で加えた編集を重ねた後の、重なりの照合。組立図に無い部品（手で足した物）も見る。"""
     ready = read(assembly["data"])
@@ -332,7 +369,7 @@ def design_assembly(llm, sandbox, request, result, budget=None, cancelled=lambda
     from .design import block, blocks_text, said, scrub, to_json
     from .drawing import compose as overlay
     budget, started, lock = budget or Budget(), time.monotonic(), threading.Lock()
-    state = {"data": copy.deepcopy(base["data"]) if base else None, "ready": None, "codes": dict(base["codes"]) if base else {}, "units": {}, "rows": {}}
+    state = {"data": copy.deepcopy(base["data"]) if base else None, "ready": None, "codes": dict(base["codes"]) if base else {}, "units": {}, "rows": {}, "springs": {}}
 
     def left():
         return budget.seconds - (time.monotonic() - started)
@@ -433,8 +470,28 @@ def design_assembly(llm, sandbox, request, result, budget=None, cancelled=lambda
             tail = tail[-2:] + [{"role": "assistant", "content": f"```python\n{code}\n```"}, {"role": "user", "content": reply + "\n\n直した全体のコードを返してください。"}]
         return best
 
+    def coil():
+        """ばねの形。AI に書かせず、寸法から作る。画面に見せる分と、作れるかの確認で、実際の長さの物は assemble が作る。"""
+        for u in state["ready"]["units"]:
+            if not u["spring"] or state["springs"].get(u["name"]) == (key := (u["spring"], u["place"][0]["length"], u["material"])):
+                continue
+            guard()
+            state["codes"].pop(u["name"], None)  # 固まった形だったときのコード
+            s, long = u["spring"], u["place"][0]["length"]
+            code = f"def build(p):\n    return {{'parts': {{'{u['name']}': CompressionSpring({s['wire_d']!r}, {s['outer_d']!r}, {long!r}, {s['coils']!r})}}}}\n"
+            try:
+                part = build_code(sandbox, code, {}, u["material"], max(1, min(budget.build_seconds, left())))["parts"][0]
+            except CodeError as e:
+                state["units"].pop(u["name"], None)
+                state["rows"][u["name"]] = [{"part": u["name"], "name": "ばねの形ができる", "ok": False, "want": "できる", "got": scrub(e)[:300]}]
+                continue
+            result.builds += 1
+            state["springs"][u["name"]], state["units"][u["name"]] = key, part
+            state["rows"][u["name"]] = [r for r in judge_unit({**u, "box": [*u["box"][:2], [0, long]]}, part)]
+
     def work(jobs):
         """{部品: 直しの指示} を並べて進める。できた物から見せる。"""
+        coil()
         todo = {u["name"]: u for u in state["ready"]["units"] if u["name"] in jobs}
         if not todo:
             return
@@ -464,14 +521,14 @@ def design_assembly(llm, sandbox, request, result, budget=None, cancelled=lambda
     def show():
         """できた部品だけを、置き場所に並べて見せる。"""
         with lock:
-            parts = [{**state["units"][u["name"]], "name": at["name"], "material": u["material"], "matrix": matrix(at["at"], at["rot"])}
+            parts = [{**state["units"][u["name"]], "name": at["name"], "material": u["material"], "matrix": matrix(at["at"], at["rot"], at["length"] / u["place"][0]["length"] if u["spring"] else 1)}
                      for u in state["ready"]["units"] if u["name"] in state["units"] for at in u["place"]]
             if parts:
                 on_built({"params": state["ready"]["params"], "parts": parts, "frames": {}, "clashes": [], "attempts": []})
 
     def recheck(names):
         """コードはそのままで、寸法や枠だけが変わった部品を作り直す。{合わない部品: 直しの指示}。"""
-        units = [u for u in state["ready"]["units"] if u["name"] in names and u["name"] in state["codes"]]
+        units = [u for u in state["ready"]["units"] if u["name"] in names and u["name"] in state["codes"] and not u["spring"]]
         with ThreadPoolExecutor(budget.together) as pool:
             done = list(pool.map(lambda u: try_unit(u, state["codes"][u["name"]]), units))
         wrong = {}
@@ -488,15 +545,19 @@ def design_assembly(llm, sandbox, request, result, budget=None, cancelled=lambda
         ready = state["ready"]
         code = compose(state["data"], state["codes"], ready)
         tried = motion.poses(state["data"], ready["params"], ready["motion"]) if ready["motion"] else []
+        links = motion.joints(state["data"], ready["params"], ready["motion"]) if tried else None
+        rings = motion.rings(state["data"], ready["params"], ready["motion"], [p["name"] for u in ready["units"] for p in u["place"]], links) if any(u["spring"] for u in ready["units"]) else []
         try:
-            built = build_code(sandbox, code, {}, "steel", max(60, min(600 if tried else 400, left())), clashes=True, poses=[ways for _, ways in tried])
+            built = build_code(sandbox, code, {}, "steel", max(60, min(600 if tried else 400, left())), clashes=True, poses=[ways for _, ways in tried], rings=rings)
         except CodeError as e:
             note(f"組み立てられません: {scrub(e)}", False)
             return [{"part": "", "name": "組み立て", "ok": False, "want": "できる", "got": scrub(e)[:500]}]
         rows = [r for u in ready["units"] for r in state["rows"].get(u["name"]) or [{"part": u["name"], "name": "部品ができた", "ok": False, "want": "できる", "got": "作れなかった"}]]
         rows += judge_clashes(ready, built["clashes"])
         if tried:
-            rows += judge_motion(ready, built, [name for name, _ in tried], motion.joints(state["data"], ready["params"], ready["motion"]))
+            rows += judge_motion(ready, built, [name for name, _ in tried], links)
+        if rings:
+            rows += judge_springs(state["data"], ready, built, rings)
         result.code, result.built, result.checks = code, built, rows
         result.assembly = {"data": copy.deepcopy(state["data"]), "codes": dict(state["codes"])}
         result.raw_plan = result.assembly["data"]
@@ -532,7 +593,7 @@ def design_assembly(llm, sandbox, request, result, budget=None, cancelled=lambda
         state["data"], state["ready"] = merged, ready
         gone = set(state["codes"]) - {u["name"] for u in ready["units"]}
         for name in gone:
-            for box in (state["codes"], state["units"], state["rows"]):
+            for box in (state["codes"], state["units"], state["rows"], state["springs"]):
                 box.pop(name, None)
         moved = {n for n in ready["params"] if before.get(n) != ready["params"][n]}
         touched = {u["name"] for u in ready["units"] if u["name"] not in write and any(re.search(rf"\b{n}\b", state["codes"].get(u["name"], "")) for n in moved)}
@@ -563,7 +624,7 @@ def design_assembly(llm, sandbox, request, result, budget=None, cancelled=lambda
             state["data"], state["ready"] = decide(opening, lambda data: (data, read(data, request)))
             ready = state["ready"]
             note(f"{len(ready['units'])} 種類・{sum(len(u['place']) for u in ready['units'])} 個の部品に分けました: " + "、".join(u["title"] for u in ready["units"]))
-            jobs = {u["name"]: "" for u in ready["units"]}
+            jobs = {u["name"]: "" for u in ready["units"] if not u["spring"]}
         names = {u["name"]: u["title"] for u in state["ready"]["units"]}
         if base:
             note("直す部品: " + ("、".join(names[n] for n in jobs) if jobs else "なし（寸法・置き場所・材質だけ）"))

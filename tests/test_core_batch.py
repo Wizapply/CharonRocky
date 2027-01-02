@@ -120,6 +120,7 @@ def drive(design, data, plain=False, until=6, settings=(), parts=None, glbs=None
         rows = list(csv.DictReader(f))
     ready, params, found = motion.ready(data, params)
     names, shift = motion.tracks(ready, params, found)
+    names = [n for n in names if n not in {s["name"] for s in plan["springs"]}]    # ばねは半分ずつ、両端の部品と同じ剛体に入る
     homes, tag, lead = {p["name"]: p["origin"] for p in parts}, f"{design}_v1_1", {n: g[0] for g in plan["groups"] for n in g}
     first, worst, reach = rows[0], 0, 0
 
@@ -171,6 +172,23 @@ def test_the_benchmark_machines_move_in_core(sandbox, task):
     worst, reach, _, plan = drive("b" + task, made, parts=parts, glbs=glbs)
     print(task, round(worst, 4), round(reach, 2), len(plan["gears"]), len(plan["follows"]))
     assert worst < 0.1
+
+
+def test_springs_follow_both_ends_in_core(sandbox):
+    """半分に分けたばねを付けても、両端の部品が図面どおりに動く。"""
+    from test_spring import CODES, DATA
+
+    from rocky.asset import recenter
+    from rocky.assembly import compose, read
+    from rocky.code_build import build_code
+    parts, glbs, data = [], [], {"data": DATA, "codes": CODES}
+    for p in build_code(sandbox, compose(DATA, CODES, read(DATA)), timeout=300)["parts"]:
+        glb, place = recenter(p["glb"])
+        parts.append({"name": p["name"], "mass": p["mass"], "sha": f"{len(parts):02d}" * 8, **place})
+        glbs.append(glb)
+    worst, reach, _, plan = drive("t-spring", data, parts=parts, glbs=glbs)
+    print("spring", round(worst, 4), round(reach, 2), [s["ends"] for s in plan["springs"]])
+    assert len(plan["springs"]) == 2 and worst < 0.1
 
 
 def test_four_bar_linkage_swings_as_in_theory():

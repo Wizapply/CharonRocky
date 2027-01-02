@@ -759,13 +759,20 @@ export function startCad({ $, el, viewer, doc, change, act, materials, clashes }
         rows.unshift(el('div', { className: 'edRow' }, el('span', { textContent: '名前' }), input));
         if (g) rows.push(line('ブロック', g.block), line('中の部品', g.parts.length + ' 個'), el('div', { className: 'pickRow' },
           ...[['📍 同じ物を置く', () => run('INSERT', g.block)], ['💥 分解', () => run('EXPLODE')]].map(([t, go]) => el('button', { type: 'button', textContent: t, disabled: !on() || !!command, onclick: go }))));
-        else rows.push(line('外形', p.size.map(text).join(' × ') + ' mm'), ...(p.min ? [line('最小の角', p.min.map(text).join(', '))] : []), line('体積', (p.volume / 1000).toPrecision(4) + ' cm³'));
+        else rows.push(line('外形', p.size.map(text).join(' × ') + ' mm'), ...(p.min ? [line('最小の角', p.min.map(text).join(', '))] : []), line('体積', (p.volume / 1000).toPrecision(4) + ' cm³'), ...coil(p).map(([k, v]) => line(k, v)));
       }
       rows.push(line('質量', (chosen.reduce((a, q) => a + q.mass, 0) * 1000).toPrecision(4) + ' g'));
       $('pickTitle').textContent = g ? '選んだブロック' : of.length > 1 ? '選んだ物（' + of.length + ' 個）' : '選んだ部品';
       $('pickBody').replaceChildren(...rows);
     }
     $('historyList').replaceChildren(...d.edits.flatMap(history));
+  }
+
+  function coil(p) {  // 標準部品から置いたばねの、密着長とばね定数。式は catalog.py の spring_solid、spring_rate と同じ
+    const d = doc(), e = d.edits.find((x) => x.op === 'insert' && x.name === p.name && x.spec?.part === 'spring');
+    if (!e || d.edits.some((x) => ['scale', 'union', 'subtract', 'intersect', 'fillet', 'chamfer', 'press', 'shell'].includes(x.op) && [x.of].flat().includes(p.name))) return [];  // 形を変えた物は、計算が合わない
+    const { wire_d: w, outer_d: o, coils: n } = e.spec.params, shear = materials().find((m) => m.id === p.material)?.shear;
+    return [['密着長', text(w * (n + 3)) + ' mm'], ['ばね定数', shear ? (shear * w ** 4 / (8 * (o - w) ** 3 * n)).toPrecision(4) + ' N/mm' : 'この材質では計算できない']];
   }
 
   // ---- つなぐ -----------------------------------------------------------------

@@ -19,11 +19,12 @@ WORDS = {
     "spur_gear": r"歯車|ギア|ギヤ|\bgears?\b",
     "shaft": r"シャフト|(?<!主)軸(?!受|穴|径|方向|間|付)|丸棒|\bshafts?\b(?!\s*(?:holes?|bore|dia))|\bround bar\b",
     "bracket": r"ブラケット|l字|\bbrackets?\b",
-    "plate": r"プレート|板(?!厚)|\bplates?\b",
+    "plate": r"プレート|板(?!厚|ばね|バネ)|\bplates?\b",
     "cap_screw": r"ボルト(?!穴)|(?:ねじ|ネジ)(?!穴|山)|スクリュー|\b(?:screws?|bolts?)\b(?!\s*(?:holes?|pattern|circle))",
     "hex_nut": r"ナット|\bnuts?\b",
     "washer": r"座金|ワッシャ|\bwashers?\b",
     "bearing": r"軸受|ベアリング|\bbearings?\b",
+    "spring": r"(?:ばね|バネ|スプリング)(?!\s*(?:座金|ワッシャ|ピン|鋼))|コイル(?!\s*径)|\bsprings?\b(?!\s*(?:washer|pin|steel))",
 }
 # 同じ言葉で呼ばれるが、ここでは作れない種類。
 OTHER_KINDS = {
@@ -33,13 +34,14 @@ OTHER_KINDS = {
     "hex_nut": r"蝶|袋ナット|フランジ|ロックナット|\b(?:wing|flange|lock|cap|square)\s?nut",
     "washer": r"ばね座金|スプリング|歯付|spring|\block\s?washer",
     "bearing": r"スラスト|ころ|ニードル|すべり|滑り|ピロー|アンギュラ|自動調心|thrust|roller|needle|plain|pillow|angular",
+    "spring": r"引張|引っ張|引きばね|ねじり|トーション|板ばね|板バネ|皿ばね|皿バネ|渦巻|ぜんまい|円錐|空気|ガス|tension|extension|torsion|leaf|disc|belleville|conical|\bgas\b",
 }
 MATERIALS = {
     "aluminium": r"a\s?(?:2017|5052|6061|6063|7075)\b|アルミ(?:ニウム)?|alumini?um",
     "brass": r"真鍮|黄銅|brass",
     "pom": r"\bpom\b|ジュラコン|ポリアセタール|acetal|delrin",
     "abs": r"\babs\b|abs樹脂",
-    "steel": r"s\d\dc|ss\s?400|scm\s?\d+|鋼|スチール|鉄|\bsteel\b|\biron\b",
+    "steel": r"s\d\dc|ss\s?400|scm\s?\d+|\bsw[pc]\b|ピアノ線|music wire|鋼|スチール|鉄|\bsteel\b|\biron\b",
 }
 NO_MATERIAL = (r"ステンレス(?:鋼)?|sus\s?\d*|stainless(?:\s+steel)?(?:\s*\d{3})?|鋳鉄|cast iron|チタン|titanium|銅|copper"
                r"|ナイロン|nylon|樹脂|プラスチック|plastic|木製|wood(?:en)?")
@@ -60,6 +62,10 @@ FIELDS = {
               "l1": (r"太い側の?長さ", None), "l2": (r"細い側の?長さ", None),
               "dia": (r"直径|外径|軸径|径|diameter|dia\.?", None), "length": (r"全長|長さ|length", "long")},
     "cap_screw": {"length": (r"首下の?長さ|首下|呼び長さ|長さ|length", "long")},
+    "spring": {"wire_d": (r"線の?(?:直径|径|太さ)|線材径|wire (?:diameter|dia\.?)|wire", None),
+               "mean": (r"(?:コイル)?(?:平均径|中心径)|mean (?:coil )?diameter", None), "inner": (r"(?:コイル)?内径|inner diameter|\bid\b", None),
+               "outer_d": (r"(?:コイル)?外径|コイル径|outer diameter|\bod\b|直径|diameter", None),
+               "length": (r"自由長さ?|自由高さ|全長|長さ|高さ|free length|length", "long")},
     "bearing": {"inner": (r"内径|bore(?: diameter)?|inner diameter|\bid\b", None),
                 "outer": (r"外径|outer diameter|\bod\b", None), "width": (r"幅|width", "wide")},
 }
@@ -239,9 +245,33 @@ def _read_bearing(r, notes):
     return {}
 
 
+def _read_spring(r, notes):
+    p = {}
+    for pattern, ends in ((rf"総巻き?数\s*[:=はが]?\s*{N}\s*巻?き?", 2), (rf"{N}\s*total (?:coils?|turns?)\b", 2), (rf"(?:有効)?巻き?数\s*[:=はが]?\s*{N}\s*巻?き?", 0),
+                          (rf"{N}\s*(?:巻き?|(?:active )?(?:coils?|turns?)\b)", 0)):
+        if "coils" not in p and (m := r.take(pattern)):
+            p["coils"] = float(m[1]) - ends
+            if ends:
+                notes.append(f"総巻数 {float(m[1]):g} から両端の座巻 2 を引いて、有効巻数 {p['coils']:g} にしました")
+    p |= r.fields(FIELDS["spring"])
+    if not {"outer_d", "mean", "inner"} & set(p) and (m := r.take(rf"φ\s*{N}{U}")):
+        p["outer_d"] = _mm(m[1], m[2])
+    for key, title, sign in (("mean", "中心径", 1), ("inner", "内径", 2)):
+        value = p.pop(key, None)
+        if value is None:
+            continue
+        outer = value + sign * p.get("wire_d", 2)
+        if "outer_d" not in p:
+            p["outer_d"] = outer
+            notes.append(f"{title} {value:g} mm と線径から、外径を {outer:g} mm にしました")
+        elif abs(p["outer_d"] - outer) > 0.01:
+            notes.append(f"{title} {value:g} mm は、外径と線径に合いません（外径を使います）")
+    return p
+
+
 READERS = {"spur_gear": _read_gear, "plate": _read_plate, "bracket": _read_bracket, "shaft": _read_shaft,
            "cap_screw": _read_thread("cap_screw"), "hex_nut": _read_thread("hex_nut"), "washer": _read_thread("washer"),
-           "bearing": _read_bearing}
+           "bearing": _read_bearing, "spring": _read_spring}
 
 
 def suggest(text):

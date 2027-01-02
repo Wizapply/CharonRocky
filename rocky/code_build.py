@@ -190,7 +190,7 @@ def _overlaps(found, names):
     return [(names[a], names[b], *rest) for a, b, *rest in found]
 
 
-def build_code(sandbox, code, params=None, material="steel", timeout=60, checked=True, probes=(), clashes=False, poses=()):
+def build_code(sandbox, code, params=None, material="steel", timeout=60, checked=True, probes=(), clashes=False, poses=(), rings=()):
     """{"params", "frames", "parts": [{"name", "material", "glb", "step", 計測値…}], "blocks", "groups", "clashes", "attempts"}。
 
     失敗は CodeError（コードを直せばよい）か SandboxError（この PC では動かせない）。
@@ -199,11 +199,13 @@ def build_code(sandbox, code, params=None, material="steel", timeout=60, checked
     clashes を付けると、部品どうしの重なりも測る。[(名前, 名前, 体積 mm3, 最小の角, 大きさ)]。
     poses は、部品を動かした姿勢 [{部品: 今の位置からの動き（motion.py の way）}]。それぞれでの重なりが
     "sweep" [(姿勢の番号, 名前, 名前, 体積, 最小の角, 大きさ)]、時間内に測れた姿勢の数が "swept" に入る。
+    rings は、ばねの端の輪 [{"at", "axis", "r", "with": [部品]}]。with の中でいちばん近い部品と距離が "rings" [(名前, mm) か None] に入る。
     """
     made, shapes, attempts = run_code(sandbox, code, params, material, timeout, checked)
     names = made["parts"]
     places = [{str(names.index(n)): [float(v) for row in way for v in row] for n, way in pose.items() if n in names} for pose in poses]
-    measured, files, _ = _ask(sandbox, {"do": "measure", "materials": made["materials"], "probes": list(probes), "clashes": bool(clashes), "poses": places, "seconds": timeout * 0.6},
+    measured, files, _ = _ask(sandbox, {"do": "measure", "materials": made["materials"], "probes": list(probes), "clashes": bool(clashes), "poses": places, "seconds": timeout * 0.6,
+                                         "rings": [{**r, "with": [names.index(n) for n in r["with"] if n in names]} for r in rings]},
                               shapes[:len(names)], timeout, MAX_FILES)
     parts, overlaps = measured.get("parts"), measured.get("clashes")
     _need(isinstance(parts, list) and len(parts) == len(names) and len(files) == 2 * len(names), "計測値の数")
@@ -211,6 +213,9 @@ def build_code(sandbox, code, params=None, material="steel", timeout=60, checked
     swept, done = measured.get("sweep"), measured.get("swept")
     _need(type(done) is int and 0 <= done <= len(places) and isinstance(swept, list) and len(swept) <= 1000 and all(isinstance(c, list) and c and type(c[0]) is int and 0 <= c[0] < len(places) for c in swept), "動かした姿勢の重なり")
     moved = [(c[0], *_overlaps([c[1:]], names)[0]) for c in swept]
+    near = measured.get("rings")
+    _need(isinstance(near, list) and len(near) == len(rings) and all(
+        r is None or isinstance(r, list) and len(r) == 2 and type(r[0]) is int and 0 <= r[0] < len(names) and _number(r[1]) for r in near), "ばねの端の距離")
     result = []
     for i, (name, m) in enumerate(zip(names, parts)):
         _need(_sizes(m) and isinstance(m.get("probes"), list) and len(m["probes"]) == len(probes) and all(map(_runs, m["probes"])), "計測値")
@@ -220,7 +225,7 @@ def build_code(sandbox, code, params=None, material="steel", timeout=60, checked
         result.append({"name": name, "material": made["materials"][i], "glb": glb, "step": step, **{k: m[k] for k in (
             "size", "min", "center", "volume", "mass", "solids", "faces", "triangles", "valid", "cylinders", "probes")}})
     return {"params": made["params"], "frames": made["frames"], "parts": result, "attempts": attempts,
-            "clashes": overlaps, "sweep": moved, "swept": done, "blocks": {n: {"at": v["at"], "parts": v["parts"]} for n, v in made["blocks"].items()}, "groups": made["groups"]}
+            "clashes": overlaps, "sweep": moved, "swept": done, "rings": [r and (names[r[0]], r[1]) for r in near], "blocks": {n: {"at": v["at"], "parts": v["parts"]} for n, v in made["blocks"].items()}, "groups": made["groups"]}
 
 
 class CodeSession:
