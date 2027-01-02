@@ -18,7 +18,7 @@ Core は変更しない。生成コードは使い捨ての環境（コンテナ
 
 - [x] P0-01 **取り下げ**：meshgen の基準値の測定。Core から meshgen が削除されたため（ADR-022）
 - [ ] P0-02 [評価課題](../07-validation/benchmark.md)の許容差、採用基準、予算を確定
-- [x] P0-03 [判定プログラム](../07-validation/benchmark.md)（`bench/`）。正解と、わざと間違えた形の両方で確認。E01〜E14 が対象で、機構と組立（E15〜E21）は未着手（P2-05 ができたので始められる）
+- [x] P0-03 [判定プログラム](../07-validation/benchmark.md)（`bench/`）。正解と、わざと間違えた形の両方で確認。E01〜E21 が対象
 - [x] P0-12 往復（`rocky/design.py`）に、[今ある部品を直す](../03-ai-agent/agent.md)入口を足す。E11〜E14 を模擬の AI で最後まで通した
 - [x] P0-04 LLMが書いた build123d のコードを実行し、エラーと計測値を返して直させる[往復](../03-ai-agent/agent.md)。模擬の AI で確認。本物の AI は P0-06 で
 - [x] P0-05 LLMに渡すAPI一覧と見本（`rocky/prompt.py`）。書いた例はすべて試験で動かしている。足りるかは P0-06 で見る

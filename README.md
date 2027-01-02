@@ -133,7 +133,7 @@ OpenAI 互換の Chat Completions につなぐ。画面の ⚙ 設定で接続�
 .venv\Scripts\python -m pytest
 ```
 
-Core は不要（動く機械を本物の Core で確かめる試験だけは、確認用の Core の実行フォルダを環境変数 `ROCKY_CORE_RUN` で渡したときに走る）。全部品・全サイズの寸法、保存の競合、Core が断ったときの扱い、書かれたコードが隔離から出られないことなどを確かめる（約 15 分。`-k "not sandbox and not design and not bench and not edit and not chat and not live and not llm and not solid and not assembly and not asset"` なら約 20 秒）。
+Core は不要（動く機械を本物の Core で確かめる試験だけは、確認用の Core の実行フォルダを環境変数 `ROCKY_CORE_RUN` で渡したときに走る）。全部品・全サイズの寸法、保存の競合、Core が断ったときの扱い、書かれたコードが隔離から出られないことなどを確かめる（約 20 分。`-k "not sandbox and not design and not bench and not edit and not chat and not live and not llm and not solid and not assembly and not asset"` なら約 20 秒）。
 
 ### 書かれたコードの隔離
 

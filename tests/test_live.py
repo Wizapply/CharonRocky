@@ -3,9 +3,11 @@
 import json
 
 import pytest
+from test_assembly import Team
 from test_design import as_code, as_json
 
 from bench import live
+from bench.answers import RIGHT
 from bench.tasks import BY_ID
 from rocky.llm import LLMError
 
@@ -53,6 +55,18 @@ def test_a_wrong_answer_is_reported(sandbox, tmp_path):  # 断るべき依頼で
     assert total["by_task"] == {"E11": "0/1", "E14": "1/1"} and records[1]["status"] == "unfinished" and "不合格" in said
 
 
+def test_a_machine_goes_all_the_way(sandbox, tmp_path):
+    """機構の課題。部品に分けて作る往復を通り、組立図と部品のコードも記録に残る。"""
+    made = RIGHT["E16"][0]
+    boxes = {"case": [[0, 400], [0, 450], [0, 150]], "drawer": [[0, 376], [0, 435], [0, 120]]}
+    data = {**made["data"], "units": [{**u, "box": boxes[u["name"]]} for u in made["data"]["units"]]}
+    team = Team([as_json({"assembly": "動く機械"}), as_json(data)], made["codes"])
+    total, records, said = go(team.answer, sandbox, tmp_path, ["E16"])
+    assert total["by_task"] == {"E16": "1/1"}, records[0]["items"]
+    assert total["tokens_used"] == 40 and records[0]["calls"] == 4 and records[0]["assembly"]["codes"].keys() == boxes.keys()
+    assert any("部品に分けました" in s.get("text", "") for s in records[0]["steps"])
+
+
 def test_it_stops_at_the_token_limit(sandbox, tmp_path):
     llm = Mock(as_json(PLAN))
     total, records, _ = go(llm, sandbox, tmp_path, repeat=5, limit=150)
@@ -93,6 +107,8 @@ def test_nothing_is_sent_without_permission(no_sending, tmp_path, capsys):
     live.main(["--data", str(tmp_path)])
     text = capsys.readouterr().out
     assert "some-model" in text and "まだ何も送っていません" in text and "sk-test" not in text
-    assert "E01" in text and "E05" not in text and "E09" not in text  # 取り置きの課題は、名前を書いたときだけ
+    assert "E01" in text and not any(t in text for t in ("E05", "E09", "E15", "E21"))  # 取り置きの課題と、機構の課題は、番号を書いたときだけ
+    live.main(["E15", "--data", str(tmp_path)])
+    assert "AI の呼び出し 150 回" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         live.main(["E99", "--data", str(tmp_path)])

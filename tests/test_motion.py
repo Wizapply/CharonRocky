@@ -47,6 +47,14 @@ def placed(which, **more):
     return data
 
 
+def test_the_range_and_the_number_of_parts_count_as_used():
+    """依頼にある行程や部品の数を、「使っていない数」と知らせない。"""
+    assert read(DATA, "部品は4つ。クランクを0〜360度回す。棒は40 mm、幅は77 mm")["missing"] == [77]
+    data = changed()
+    data["units"][0]["spec"] += "軸は 2 本とも台と一体にする。"
+    assert read(data, "台の2つの軸")["missing"] == [] and read(DATA, "台の2つの軸")["missing"] == [2]
+
+
 def test_everything_follows_the_crank_and_the_joints_are_found():
     ready = read(DATA)
     for angle in (0, 77, 180, 290):

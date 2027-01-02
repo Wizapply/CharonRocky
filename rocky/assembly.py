@@ -111,9 +111,11 @@ def read(data, request="", old=None):
     contacts = data.get("contacts", [])
     _need(isinstance(contacts, list) and all(isinstance(c, list) and len(c) == 3 and all(isinstance(t, str) for t in c) for c in contacts),
           'contacts は [["部品", "部品", "重なってよい理由"]] にしてください')
-    used = list(params.values()) + [len(u["place"]) for u in done]
+    moving = motion.read(data, params)
+    used = [*params.values(), *(len(u["place"]) for u in done), len(places), *(d[k] for d in (moving or {"drivers": []})["drivers"] for k in ("min", "max")),
+            *(n for u in done for n in plans.request_numbers(f"{u['title']} {u['spec']}"))]  # 「軸 2 本」のように、説明に書いて使う数もある
     return {"title": title, "origin": str(origin)[:300], "params": params, "sources": sources, "labels": labels, "units": done,
-            "contacts": [c[:3] for c in contacts], "motion": motion.read(data, params),
+            "contacts": [c[:3] for c in contacts], "motion": moving,
             "missing": [n for n, m in written.items() if not any(plans.same(v, m) for v in used)] if not old else []}
 
 

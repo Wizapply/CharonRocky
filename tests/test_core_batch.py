@@ -95,6 +95,14 @@ class ToDisk(CoreLink):
         return name if name.endswith(".xml") else "models/" + name, True
 
 
+def back_from(by, q):
+    """折れ線 [[動かす寸法, 関節の位置], …] の逆。"""
+    by = sorted((place, value) for value, place in by)
+    i = next((i for i in range(1, len(by) - 1) if by[i][0] >= q), len(by) - 1)
+    (a, v), (b, w) = by[i - 1:i + 1]
+    return v + (w - v) * (q - a) / (b - a)
+
+
 def drive(design, data, plain=False, until=6, settings=(), parts=None, glbs=None, params=None):
     """(ずれの最大 mm, 動いた範囲 mm, 記録)。"""
     params = params or {n: p["value"] for n, p in data["data"]["params"].items()}
@@ -126,11 +134,11 @@ def drive(design, data, plain=False, until=6, settings=(), parts=None, glbs=None
     for row in rows[::7]:
         values = {}
         for d in plan["drivers"]:
-            q = float(row[f"scope:j{d['joint']}"])
-            values[d["name"]] = d["value"] + q / d["by"]
+            q = float(row[f"scope:j{d['joint']}"]) * (1000 if plan["joints"][d["joint"]]["type"] == "slide" else 1)
+            values[d["name"]] = d["value"] + q / d["by"] if not isinstance(d["by"], list) else back_from(d["by"], q)
         now = shift(values)
         for n in names:
-            o = homes[n]
+            o = [a + b for a, b in zip(homes[n], (0.01, 0.007, 0.005))]     # 重心から外れた点。回転の違いも見える
             want = motion.put(now[n], [o[0] * 1000, -o[2] * 1000, o[1] * 1000])
             gone = [want[0] / 1000 - o[0], want[2] / 1000 - o[1], -want[1] / 1000 - o[2]]
             stood = [a - b for a, b in zip(o, foot)]
@@ -146,6 +154,23 @@ def test_core_moves_as_designed(name, plain):
     print(name, plain, round(worst, 4), round(reach, 2), len(plan["gears"]), len(plan["follows"]))
     assert reach > 5 and worst < (0.5 if plain else 0.1)
     assert _plain("t-x") == "t_x"
+
+
+@pytest.mark.parametrize("task", [f"E{i}" for i in range(15, 22)])
+def test_the_benchmark_machines_move_in_core(sandbox, task):
+    """評価課題の正解（実際の形・質量・慣性）を、Core の関節とモーターで動かす。"""
+    from bench.answers import RIGHT
+    from rocky.asset import recenter
+    from rocky.assembly import compose, read
+    from rocky.code_build import build_code
+    made, parts, glbs = RIGHT[task][0], [], []
+    for p in build_code(sandbox, compose(made["data"], made["codes"], read(made["data"])), timeout=300)["parts"]:
+        glb, place = recenter(p["glb"])
+        parts.append({"name": p["name"], "mass": p["mass"], "sha": "d1" * 8, **place})
+        glbs.append(glb)
+    worst, reach, _, plan = drive("b" + task, made, parts=parts, glbs=glbs)
+    print(task, round(worst, 4), round(reach, 2), len(plan["gears"]), len(plan["follows"]))
+    assert worst < 0.1
 
 
 def test_four_bar_linkage_swings_as_in_theory():

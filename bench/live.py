@@ -1,8 +1,9 @@
 """本物の AI に評価課題を解かせて採点し、記録する。接続先・モデル・キーは、製品と同じ設定（config.json と画面の ⚙ 設定）を使う。
 
     python -m bench.live                 送る先と上限を表示するだけ。何も送らない
-    python -m bench.live --send          取り置きの課題を除く全部を 1 回ずつ
+    python -m bench.live --send          部品と編集の課題を、取り置きを除いて 1 回ずつ
     python -m bench.live E01 E11 --repeat 3 --send
+    python -m bench.live E15 --send      機構と組立（E15〜E21）は、番号を書いたときだけ。1 つで部品の課題の 10 倍ほど使う
 
 費用がかかるので、--send を付けたときだけ送る。送るのは、課題の依頼文、指示文、AI 自身のコード、計測値とエラーだけ。
 方式は C（エラーと計測値を返す）だけ。結果は data/bench/<日時>/ に残す（Git には入らない）。AI の返事の全文は残さない。
@@ -11,9 +12,11 @@
 import argparse
 import json
 import sys
+import threading
 from datetime import datetime
 
 from rocky import __version__, prompt
+from rocky.assembly import Budget as AssemblyBudget
 from rocky.config import ROOT, Settings, write_json
 from rocky.design import EDIT_BUDGET, Budget
 from rocky.llm import LLM, LLMError
@@ -33,7 +36,12 @@ class Meter:
 
     def __init__(self, llm, limit):
         self.llm, self.limit = llm, limit
-        self.used, self.estimated = 0, False
+        self.used, self.estimated, self.lock = 0, False, threading.Lock()  # 組立では、部品ごとに並んで呼ばれる
+
+    def add(self, tokens, estimated):
+        with self.lock:
+            self.used += tokens
+            self.estimated = self.estimated or estimated
 
     @property
     def full(self):
@@ -46,21 +54,19 @@ class Meter:
         try:
             answer = self.llm(messages, timeout)
         except LLMError:
-            self.used += sent  # 返事が無くても、提供元では費用がかかっていることがある
-            self.estimated = True
+            self.add(sent, True)  # 返事が無くても、提供元では費用がかかっていることがある
             raise
-        if not answer["tokens"]:  # 量を返さない提供元。少なく見積もらないよう、1 字を 1 と数える
-            self.estimated = True
-        self.used += answer["tokens"] or sent + len(answer["text"])
+        # 量を返さない提供元では、少なく見積もらないよう、1 字を 1 と数える
+        self.add(answer["tokens"] or sent + len(answer["text"]), not answer["tokens"])
         return answer
 
 
 def record(task, number, judged, result):
     """1 回分。返事の全文と、形のバイト列は入れない。"""
-    steps = [{k: v for k, v in s.items() if k in ("kind", "at", "ok", "error")}
+    steps = [{k: v for k, v in s.items() if k in ("kind", "at", "ok", "error", "text")}
              | {"bad": [r for r in s.get("checks", []) if not r["ok"]]} for s in result.steps]
     return {**judged, "number": number, "message": result.message, "assumed": result.assumed, "unchecked": result.unchecked,
-            "plan": result.plan, "code": result.code, "steps": steps}
+            "plan": result.plan, "code": result.code, "assembly": result.assembly, "steps": steps}
 
 
 def run(llm, sandbox, tasks, repeat, folder, about, limit=MAX_TOKENS, say=print):
@@ -103,7 +109,7 @@ def main(argv=None):
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(prog="bench.live", description="本物の AI に評価課題を解かせて採点する")
-    ap.add_argument("tasks", nargs="*", help="課題の番号（E01 など）。無ければ、取り置きの課題を除く全部")
+    ap.add_argument("tasks", nargs="*", help="課題の番号（E01 など）。無ければ、部品と編集の課題のうち、取り置きを除く全部")
     ap.add_argument("--repeat", type=int, default=1, help="全体を繰り返す回数（既定 1）")
     ap.add_argument("--max-tokens", type=int, default=MAX_TOKENS, help=f"入力と出力を足した、全体の上限（既定 {MAX_TOKENS}）")
     ap.add_argument("--data", help="設定のあるフォルダ（既定 data/）")
@@ -113,13 +119,13 @@ def main(argv=None):
         ap.error("知らない課題です: " + ", ".join(sorted(unknown)))
     if args.repeat < 1 or args.max_tokens < 1:
         ap.error("--repeat と --max-tokens は 1 以上にしてください")
-    tasks = [BY_ID[i] for i in dict.fromkeys(args.tasks)] or [t for t in TASKS if not t.holdout]
+    tasks = [BY_ID[i] for i in dict.fromkeys(args.tasks)] or [t for t in TASKS if not t.holdout and t.kind != "machine"]
     try:
         settings = Settings(args.data)
     except (ValueError, OSError) as e:
         sys.exit(f"config error: {e}")
     config = settings.llm
-    calls = args.repeat * sum((EDIT_BUDGET if t.base else Budget()).calls for t in tasks)
+    calls = args.repeat * sum((EDIT_BUDGET if t.base else AssemblyBudget() if t.kind == "machine" else Budget()).calls for t in tasks)
     print(f"接続先    {config.url}\nモデル    {config.model or '（未設定）'}\n"
           f"API キー  {({'saved': '画面で保存した物', 'config': 'config に書いた物', 'env': '環境変数', 'none': '無し'})[config.key_from]}\n"
           f"課題      {' '.join(t.id for t in tasks)}（{args.repeat} 回ずつ）\n"

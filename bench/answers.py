@@ -4,6 +4,10 @@ RIGHT は課題ごとに 1 つ以上。2 つ目からは、違う作り方や違
 WRONG は (間違いの説明, 1 つ目の正解への置き換え, 必ず不合格になる項目)。
 """
 
+import json
+
+from . import machine_answers
+
 E01 = """
 PARAMS = {"width": 100, "depth": 60, "thickness": 10, "margin": 10, "hole_d": 6, "corner_r": 5}
 
@@ -129,6 +133,7 @@ def build(p):  # まっすぐな管と、輪の四半分をつなぐ
     "E11": [E01.replace('"width": 100', '"width": 150')],
     "E12": [E04.replace('"count": 6', '"count": 8')],
     "E13": [E06.replace('"wall": 2', '"wall": 3')],
+    **machine_answers.RIGHT,
 }
 
 WRONG = {
@@ -171,10 +176,14 @@ WRONG = {
             ("穴の径も変えた", {"Cylinder(4.5": "Cylinder(4"}, {"ボルト穴の数と径"})],
     "E13": [("外寸も増えた", {"Box(80, 60, 40, align=up)": "Box(82, 62, 41, align=up)", "80 - 2 * w, 60 - 2 * w": "76, 56"}, {"外形"}),
             ("底だけ 2 mm のまま", {"Pos(0, 0, w)": "Pos(0, 0, 2)"}, {"底の肉厚と、上が開いていること"})],
+    **machine_answers.WRONG,
 }
 
 
 def spoil(code, changes):
+    """正解の一部を置き換える。組立は、JSON の文字にして置き換える。"""
+    if isinstance(code, dict):
+        return json.loads(spoil(json.dumps(code, ensure_ascii=False), changes))
     for old, new in changes.items():
         assert old in code, old
         code = code.replace(old, new)

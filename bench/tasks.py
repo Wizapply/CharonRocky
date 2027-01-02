@@ -7,25 +7,11 @@
 """
 
 import math
-from dataclasses import dataclass, field
+
+from .common import ANGLE, LENGTH, TOOTH, VOLUME, Task, same
+from .machines import MACHINES
 
 VERSION = 1
-LENGTH = 0.01    # mm。寸法、径、位置、区間の端
-VOLUME = 1e-5    # 割合
-ANGLE = 0.01     # 度
-TOOTH = 0.05     # mm。歯の厚さ。歯の面は曲線で近似されるため
-
-
-@dataclass(frozen=True)
-class Task:
-    id: str
-    kind: str                       # part 新しく作る / edit 今ある部品を直す
-    title: str
-    request: str
-    check: object = None            # 計測 → [(項目, 合否, 期待, 実際)]。None なら、断るのが正解
-    probes: dict = field(default_factory=dict)
-    base: str | None = None         # 直す元の課題
-    holdout: bool = False           # 指示文を直すときには見ない
 
 
 # ---- 測った物を読む ---------------------------------------------------------------
@@ -43,22 +29,6 @@ class Shape:
 
     def fillets(self, r, axis):
         return [c for c in self.round if c["turn"] < 0.6 and abs(c["d"] / 2 - r) <= LENGTH and abs(c["axis"]["xyz".index(axis)]) > 1 - 1e-6]
-
-
-def _show(value):
-    if isinstance(value, (list, tuple)):
-        return "(" + ", ".join(map(_show, value)) + ")"
-    return f"{value:.6g}" if isinstance(value, float) else str(value)
-
-
-def _close(want, got, tolerance):
-    if isinstance(want, (list, tuple)):
-        return isinstance(got, (list, tuple)) and len(want) == len(got) and all(_close(a, b, tolerance) for a, b in zip(want, got))
-    return abs(want - got) <= tolerance
-
-
-def same(name, want, got, tolerance=LENGTH):
-    return name, _close(want, got, tolerance), _show(want), _show(got)
 
 
 def volume(s, want):
@@ -280,5 +250,6 @@ TASKS = [
     Task("E12", "edit", "ボルト穴を増やす", "ボルト穴を6個から8個に増やして。等間隔のまま、ほかの寸法は変えない。", _flange(8), base="E04"),
     Task("E13", "edit", "箱の肉厚だけを変える", "肉厚を側面も底も3 mmに変えて。外寸は変えない。", _box(3), BOX_PROBES, base="E06"),
     Task("E14", "edit", "成り立たない丸め", "四隅の丸めをR40に変えて。ほかの寸法は変えない。", None, base="E01"),
+    *MACHINES,
 ]
 BY_ID = {t.id: t for t in TASKS}
