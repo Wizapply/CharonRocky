@@ -598,8 +598,12 @@ async function place() {
   $('preplace').disabled = many || !core.replace;
   $('preplace').checked = boxes.length > 0 && !many && !!core.replace;
   $('pfixed').checked = many;  // 動く物にすると、はまり合う部品どうしが弾き合う
-  $('manyHint').hidden = !many;
-  $('preplace').onchange = () => { for (const id of ['px', 'py', 'pz', 'pfixed']) $(id).disabled = $('preplace').checked; };
+  $('pmoveRow').hidden = !made?.motion;
+  $('pmove').checked = !!made?.motion;
+  $('preplace').onchange = $('pmove').onchange = () => {
+    for (const id of ['px', 'py', 'pz', 'pfixed']) $(id).disabled = $('preplace').checked || id === 'pfixed' && $('pmove').checked;
+    $('manyHint').hidden = !many || $('pmove').checked;
+  };
   $('preplace').onchange();
   const dialog = $('placeDialog');
   dialog.returnValue = '';
@@ -610,8 +614,8 @@ async function place() {
     if (await send(target, 'place', { replace: boxes }, (r) => 'Core の仮の箱 ' + r.name + ' を部品に入れ替えました（Core での保存はまだです）' + warned(r))) closeRequest();
     return;
   }
-  await send(target, 'place', { position: ['px', 'py', 'pz'].map((id) => $(id).valueAsNumber), fixed: $('pfixed').checked },
-    (r) => 'Core のシーンに ' + (target.parts > 3 ? target.name + ' v' + target.version + ' の部品 ' + target.parts + ' 個' : r.name) + ' を配置しました（Core での保存はまだです）' + warned(r));
+  await send(target, 'place', { position: ['px', 'py', 'pz'].map((id) => $(id).valueAsNumber), fixed: $('pfixed').checked, move: $('pmove').checked },
+    (r) => 'Core のシーンに ' + (target.parts > 3 ? target.name + ' v' + target.version + ' の部品 ' + target.parts + ' 個' : r.name) + ' を配置しました（Core での保存はまだです）' + (r.machine ? '。動く機械です。Core でシミュレートを始めると動きます。速さは「🎛 制御盤」で変えられます' : '') + warned(r));
 }
 
 const warned = (r) => r.warnings.length ? '。警告: ' + r.warnings.join(' / ') : '';
@@ -795,8 +799,8 @@ function bind() {
   $('save').onclick = save;
   $('place').onclick = place;
   $('step').onclick = () => { const s = saved(); location.href = 'api/designs/' + encodeURIComponent(s.name) + '/v' + s.version + (s.parts > 1 ? '/steps.zip' : '/part.step'); };
-  $('export').onclick = () => send(saved(), 'export', {}, (r) => r.created
-    ? 'Core のアセットにシーン ' + r.scene + ' を置きました。Core の Assets から開けます' : 'シーン ' + r.scene + ' は、もう Core にあります');
+  $('export').onclick = () => send(saved(), 'export', { move: !!made?.motion }, (r) => (r.note ? r.note + '。' : r.moves ? '動く機械のシーンです。Core で開いてシミュレートを始めると動きます。' : '') + (r.created
+    ? 'Core のアセットにシーン ' + r.scene + ' を置きました。Core の Assets から開けます' : 'シーン ' + r.scene + ' は、もう Core にあります'));
   $('coreSave').onclick = async () => {
     try { $('coreUrl').value = (await api('settings', { coreUrl: $('coreUrl').value })).coreUrl; await poll(); }
     catch (e) { $('coreInfo').textContent = e.message; }

@@ -167,18 +167,44 @@ def _relation(ways):
     return {"type": "screw" if screw else "hinge", "at": at, "axis": axis}
 
 
-def joints(data, params, motion):
+def tracks(data, params, motion, edits=()):
+    """([動くことのある部品], 動かす寸法の値 → {部品: 今の位置からの動き})。手で加えた編集の後の部品で答える。"""
+    moving, places, was = {d["name"] for d in motion["drivers"]}, {at["name"]: at for u in data["units"] for at in u["place"]}, {d["name"]: d["value"] for d in motion["drivers"]}
+    trees = {n: [[_tree(v, params, moving) for v in at.get(k, [0, 0, 0])] for k in ("at", "rot")] for n, at in places.items()}
+    trees = {n: two for n, two in trees.items() if any(not isinstance(v, float) for one in two for v in one)}
+
+    def stand(n, values):
+        return spot(*([_value(v, values) for v in one] for one in trees[n]))
+    homes = {n: back(stand(n, was)) for n in trees}
+    made = {n: (source, way, undo(way)) for n, (source, way) in follow(edits, places).items() if source in trees}
+
+    def shift(values):
+        values = {**was, **values}
+        gone = {n: after(stand(n, values), homes[n]) for n in trees}
+        return {n: after(after(way, gone[source]), unway) for n, (source, way, unway) in made.items()}
+    return list(made), shift
+
+
+def undo(way):
+    """回す・動かす・裏返す・同じ倍率で伸ばす way の逆。"""
+    k = sum(way[0][c] ** 2 for c in range(3))
+    turned = [[way[c][r] / k for c in range(3)] for r in range(3)]
+    return [[*turned[r], -sum(turned[r][c] * way[c][3] for c in range(3))] for r in range(3)]
+
+
+def joints(data, params, motion, edits=()):
     """{"groups": [[一緒に動く部品]], "joints": [{"type", "a", "b", "at", "axis"}], "loose": [どこともつながらずに動く部品]}。
 
     a と b は groups の番号で、-1 は動かない側。at と axis は、今の姿勢での図面の座標。
     """
+    made, shift = tracks(data, params, motion, edits)
     tries = []
     for i in range(7):  # 動かす寸法をばらばらに変えた姿勢
-        tries.append(_shifts(data, params, {d["name"]: d["min"] + (d["max"] - d["min"]) * ((0.137 + 0.161 * i + 0.291 * k * (i + 1)) % 1) for k, d in enumerate(motion["drivers"])}))
-    names = [n for n in spots(data, params) if any(n in t for t in tries)]
+        tries.append(shift({d["name"]: d["min"] + (d["max"] - d["min"]) * ((0.137 + 0.161 * i + 0.291 * k * (i + 1)) % 1) for k, d in enumerate(motion["drivers"])}))
+    names = [n for n in made if any(not near(t[n], STILL, 1e-9) for t in tries)]
     groups, ways = [], []
     for n in names:
-        mine = [t.get(n, STILL) for t in tries]
+        mine = [t[n] for t in tries]
         for g, w in zip(groups, ways):
             if all(near(a, b) for a, b in zip(mine, w)):
                 g.append(n)
@@ -217,6 +243,16 @@ def _tree(formula, params, moving):
             return [_MARKS[type(node.op)], walk(node.left), walk(node.right)]
         return [node.func.id, walk(node.args[0])]
     return walk(ast.parse(formula.strip(), mode="eval").body) if isinstance(formula, str) else float(formula)
+
+
+def _value(tree, values):
+    """_tree で作った物の値。"""
+    if not isinstance(tree, list):
+        return values[tree] if isinstance(tree, str) else tree
+    a = [_value(v, values) for v in tree[1:]]
+    if len(a) == 1:
+        return plans.CALLS[tree[0]](a[0])
+    return a[0] + a[1] if tree[0] == "+" else a[0] - a[1] if tree[0] == "-" else a[0] * a[1] if tree[0] == "*" else a[0] / a[1] if tree[0] == "/" else a[0] ** a[1]
 
 
 def _way_of(e, times=1):
@@ -286,20 +322,28 @@ def follow(edits, names):
     return {n: one for n, one in parts.items() if one}
 
 
-def public(assembly, params, edits=()):
-    """画面が動かすのに要る物。動く機械でなければ None。
-
-    {"drivers", "parts": {部品: {"at", "rot", "before"}}, "allowed": [[[部品], [部品]]]（重なってよい組）, "joints": [{"type", "parts", "to", "at", "axis"}]}。
-    """
+def ready(assembly, params):
+    """(組立図, 計算した寸法, 検査した motion)。動く機械でなければ None。"""
     from .assembly import read as read_assembly
     if not assembly or not assembly["data"].get("motion"):
         return None
     data = {**assembly["data"], "params": {n: {**p, "value": params.get(n, p["value"])} for n, p in assembly["data"]["params"].items()}}
     try:
-        ready = read_assembly(data)
+        made = read_assembly(data)
     except plans.PlanError:  # 寸法を変えて、動かせなくなった
         return None
-    motion, params = ready["motion"], ready["params"]
+    return data, made["params"], {**made["motion"], "contacts": made["contacts"]}
+
+
+def public(assembly, params, edits=()):
+    """画面が動かすのに要る物。動く機械でなければ None。
+
+    {"drivers", "parts": {部品: {"at", "rot", "before"}}, "allowed": [[[部品], [部品]]]（重なってよい組）, "joints": [{"type", "parts", "to", "at", "axis"}]}。
+    """
+    found = ready(assembly, params)
+    if not found:
+        return None
+    data, params, motion = found
     moving, places = {d["name"] for d in motion["drivers"]}, {at["name"]: at for u in data["units"] for at in u["place"]}
     out = {}
     for name, (source, way) in follow(edits, places).items():
@@ -307,7 +351,7 @@ def public(assembly, params, edits=()):
         if all(isinstance(v, float) for v in at + rot):
             continue
         out[name] = {"at": at, "rot": rot, **({} if way == STILL else {"before": [v for row in way for v in row]})}
-    links = joints(data, params, motion)
+    links = joints(data, params, motion, edits)
     units = {u["name"]: [p["name"] for p in u["place"]] for u in data["units"]}
-    return {"drivers": motion["drivers"], "parts": out, "allowed": [[units.get(n, [n]) for n in pair[:2]] for pair in ready["contacts"]], "groups": links["groups"], "loose": links["loose"],
+    return {"drivers": motion["drivers"], "parts": out, "allowed": [[units.get(n, [n]) for n in pair[:2]] for pair in motion["contacts"]], "groups": links["groups"], "loose": links["loose"],
             "joints": [{**j, "at": [round(v, 4) for v in j["at"]], "axis": [round(v, 6) for v in j["axis"]]} for j in links["joints"]]}

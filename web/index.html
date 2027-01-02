@@ -248,6 +248,10 @@
       <label>高さ (m)<input id="py" class="num" type="number" step="0.05" value="0" required></label>
       <label>Z (m)<input id="pz" class="num" type="number" step="0.05" value="0" required></label>
     </div>
+    <div id="pmoveRow" hidden>
+      <label class="rkCheck"><input id="pmove" type="checkbox"> 動かす（関節とモーターでつなぐ）</label>
+      <p class="edHint">Core でシミュレートを始めると動きます。速さや位置は、Core の「🎛 制御盤」のスライダーで変えます。動かない部品はその場に固定します。動く部品は、ほかの物に当たらず、すり抜けます。</p>
+    </div>
     <label class="rkCheck"><input id="pfixed" type="checkbox"> 固定する（動かない物。穴やくぼみにも当たる）</label>
     <p class="edHint">固定しない物の当たり判定は、穴やくぼみを埋めた形（凸包）になります。</p>
     <p id="manyHint" class="edHint rkWarn" hidden>部品どうしはつながっていません。固定しないと、はまり合う部品が弾き合ったり、ばらばらに落ちたりします。</p>

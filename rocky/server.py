@@ -19,6 +19,7 @@ from .core_link import CoreError, CoreLink
 from .drawing import Drawings, compose
 from .kernel import BuildError, versions
 from .llm import LLM, LLMError
+from .machine import MachineError, plan
 from .motion import public as motion_of
 from .request import suggest
 from .sandbox import SandboxError
@@ -277,8 +278,16 @@ class Handler(BaseHTTPRequestHandler):
             build = s.store.version(name, version)
             folder = s.store.folder(name, version)
             glbs = [(folder / part_file(i, "glb")).read_bytes() for i in range(len(parts_of(build)))]
+            machine = note = None
+            if body.get("move") is True:
+                try:
+                    machine = self._machine(folder, build, name)
+                except MachineError as e:
+                    if m[3] != "export":
+                        raise ValueError(f"{e}。「動かす」を外すと、今の姿勢で固定して置けます") from e
+                    note = f"{e}。今の姿勢で固定したシーンにしました"
             if m[3] == "export":
-                return self._json(core.export_scene(name, version, build, glbs))
+                return self._json({**core.export_scene(name, version, build, glbs, machine), "moves": bool(machine), "note": note})
             pos = body.get("position", [0, 0, 0])
             if not (isinstance(pos, list) and len(pos) == 3 and all(
                     isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and abs(v) <= 1000 for v in pos)):
@@ -287,8 +296,16 @@ class Handler(BaseHTTPRequestHandler):
             if not (isinstance(replace, list) and len(replace) <= 64 and all(
                     isinstance(n, str) and 0 < len(n) <= 200 for n in replace)):
                 raise ValueError("入れ替える箱の名前が正しくありません")
-            return self._json(core.place(name, version, build, glbs, pos, body.get("fixed") is True, replace))
+            return self._json(core.place(name, version, build, glbs, pos, body.get("fixed") is True, replace, machine))
         raise HttpError(404, "ありません")
+
+    def _machine(self, folder, build, name):
+        """保存した版の、関節とモーターの計画。動く機械でなければ断る。"""
+        if build["spec"].get("part") == KIND:
+            source = of_folder(folder, build, name)
+            if machine := plan(source.assembly, source.params, source.edits):
+                return machine
+        raise ValueError("この設計には、動かす寸法がありません")
 
     def _drawing(self, given):
         """画面の図面 {"base", "params", "edits"} を (Source, 版のメモ) にする。edits を省くと、保存した編集のまま。base は {"design", "version"} か {"job"} か null。"""
