@@ -584,7 +584,6 @@ async function poll() {
     core = { online: false, url: core.url };
     $('link').textContent = e.message;
   }
-  $('vhRocky').classList.toggle('on', core.online);
   $('coreInfo').textContent = $('link').textContent;
   renderHead();
 }
@@ -768,10 +767,6 @@ function bind() {
   for (const b of document.querySelectorAll('.sbTab')) b.onclick = () => showTab(b.dataset.tab);
   $('vhSidebar').onclick = toggleSidebar;
   $('vhAi').onclick = $('aiClose').onclick = toggleAi;
-  $('vhRocky').onclick = () => {
-    if (core.online) window.open(core.page, 'charonCore');
-    else uiAlert(core.error + '\n接続先: ' + core.url + '（⚙ 設定で変えられます）');
-  };
   splitter($('sbResize'), '--sb-width', 200, 520, false);
   splitter($('aiResize'), '--ai-width', 260, 640, true);
   $('designFilter').oninput = renderLists;

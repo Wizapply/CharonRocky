@@ -85,10 +85,10 @@ class CoreLink:
 
     def status(self):
         try:
-            prefix, info = self._editor(timeout=2)
+            _, info = self._editor(timeout=2)
         except CoreError as e:
             return {"url": self.base, "online": False, "error": str(e)}
-        return {"url": self.base, "online": True, "page": prefix + "/", "version": info.get("version", ""),
+        return {"url": self.base, "online": True, "version": info.get("version", ""),
                 "scene": info.get("scene", ""), "mode": info.get("mode", ""), "assetEdit": bool(info.get("assetEdit")),
                 "replace": info.get("replace") is True}
 
