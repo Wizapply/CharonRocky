@@ -1,4 +1,4 @@
-"""隔離の中で動く側。AI などが書いた形のコードを動かす。1 プロセスで 1 件だけ受けて終わる。
+"""隔離の中で動く側。AI などが書いた形のコードを動かす。1 プロセスで扱うコードは 1 つだけ。
 
 守っているのは OS の隔離（sandbox.py）で、ここの構文検査は間違いを早く返すための補助。
 コードと同じプロセスで測った値は、コードが書き換えられる。だから run は形だけを返し、測るのは
@@ -7,6 +7,7 @@
 
 import ast
 import builtins
+import hashlib
 import io
 import json
 import math
@@ -174,10 +175,73 @@ def _vector(value):
     return value
 
 
-def run(job):
-    import build123d as b
+class _Seen(dict):
+    """build に渡す寸法。どれを読んだかを覚える。"""
 
-    code, given = job["code"], job["params"]
+    def __init__(self, values):
+        super().__init__(values)
+        self.reads = set()
+        self.wrote = False
+
+    def __getitem__(self, key):
+        self.reads.add(key)
+        return super().__getitem__(key)
+
+
+def _every(name):
+    """まとめて見られたら、全部を読んだことにする。"""
+    def method(self, *args):
+        self.reads.update(dict.keys(self))
+        return getattr(dict, name)(self, *args)
+    return method
+
+
+for _name in ("__iter__", "__contains__", "__eq__", "__len__", "__repr__", "__or__", "__ror__", "get", "keys", "values", "items", "copy"):
+    setattr(_Seen, _name, _every(_name))
+
+
+def _write(name):
+    """書き換える関数は、もう一度動かさないと同じ結果にならない。"""
+    def method(self, *args, **more):
+        self.wrote = True
+        return getattr(dict, name)(self, *args, **more)
+    return method
+
+
+for _name in ("__setitem__", "__delitem__", "__ior__", "update", "pop", "popitem", "setdefault", "clear"):
+    setattr(_Seen, _name, _write(_name))
+
+
+def _remember(make):
+    """部品 1 つを作る関数（組立のコードの unit_…）を包む。読んだ寸法がどれも前と同じなら、前の形を返す。"""
+    import build123d as b
+    from OCP.TopLoc import TopLoc_Location
+    made = []  # [(読んだ寸法, 形, そのときの中身)]。新しい順
+
+    def again(*args):
+        if len(args) != 1 or type(args[0]) is not _Seen:
+            return make(*args)
+        p = args[0]
+        for read, shape, was in made:
+            if all(dict.get(p, k, made) == v for k, v in read.items()) and was.IsEqual(shape.wrapped):  # 後でその場で動かされた形は使わない
+                p.reads.update(read)
+                return shape
+        outer, wrote, p.reads, p.wrote = p.reads, p.wrote, set(), False
+        try:
+            shape = make(p)
+            if isinstance(shape, b.Shape) and shape.wrapped is not None and not p.wrote:
+                made.insert(0, ({k: dict.get(p, k) for k in p.reads}, shape, shape.wrapped.Moved(TopLoc_Location())))
+                del made[4:]
+        finally:
+            p.reads |= outer
+            p.wrote |= wrote
+        return shape
+    return again
+
+
+def load(job):
+    """コードを読み込み、build と PARAMS のある名前の一覧を返す。"""
+    code = job["code"]
     if len(code.encode()) > MAX_CODE:
         raise CodeError("コードが長すぎます")
     space = {"__name__": "part", **_names()}
@@ -188,6 +252,15 @@ def run(job):
         space["__builtins__"] = {k: v for k, v in vars(builtins).items() if k not in HIDDEN}
         space["__builtins__"]["__build_class__"] = builtins.__build_class__
     exec(compile(tree, CODE_NAME, "exec"), space)
+    if job.get("stay"):
+        space.update({k: _remember(v) for k, v in space.items() if k.startswith("unit_") and callable(v)})
+    return space
+
+
+def run(job, space=None):
+    import build123d as b
+
+    space, given = space or load(job), job["params"]
     params = space.get("PARAMS", {})
     if not isinstance(params, dict) or not all(isinstance(k, str) and _number(v) for k, v in params.items()):
         raise CodeError("PARAMS は、名前と数の組にしてください")
@@ -196,7 +269,7 @@ def run(job):
     params = {**params, **given}
     if not callable(space.get("build")):
         raise CodeError("build(p) を定義してください")
-    made = space["build"](dict(params))
+    made = space["build"](_Seen(params) if job.get("stay") else dict(params))
     parts = made.get("parts") if isinstance(made, dict) else None
     if not isinstance(parts, dict) or not 1 <= len(parts) <= MAX_PARTS:
         raise CodeError(f'build(p) は {{"parts": {{名前: 形}}}} を返してください（1〜{MAX_PARTS} 個）')
@@ -331,26 +404,66 @@ def _shape(data):
     return b.Compound.cast(raw)
 
 
-def measure_shape(shape, material, fine=True):
-    """(計測値, .glb)。fine を外すと、円筒の一覧を省く（画面で編集している間）。"""
-    from . import catalog, shapes
+def _extent(shape):
+    """外形の (最小の角, 大きさ)。三角形に分けた後でも、もとの曲面から測る。"""
+    from OCP.Bnd import Bnd_Box
+    from OCP.BRepBndLib import BRepBndLib
+
+    box = Bnd_Box()
+    BRepBndLib.AddOptimal_s(shape.wrapped, box, False, True)
+    if box.IsVoid():
+        raise CodeError("立体がありません")
+    low, high = [box.GetXMin(), box.GetYMin(), box.GetZMin()], [box.GetXMax(), box.GetYMax(), box.GetZMax()]
+    return low, [b - a for a, b in zip(low, high)]
+
+
+def _geometry(shape):
+    """(材質によらない計測値, 三角形)。"""
+    from . import shapes
 
     solids = shape.solids()
     if not solids:
         raise CodeError("立体がありません（面や線だけになっています）")
-    box = shape.bounding_box(optimal=True)
-    size = [box.size.X, box.size.Y, box.size.Z]
-    volume = sum(s.volume for s in solids)
+    low, size = _extent(shape)
+    each = [(s.volume, s.center()) for s in solids]
+    volume = sum(v for v, _ in each)
     if not volume > 0:
         raise CodeError("体積がありません")
-    material = catalog.MATERIALS[material]
-    points, normals, triangles = shapes.tessellate(shape, max(0.01, min(0.1, max(size) / 1000)), 0.2)
-    return {
-        "size": size, "min": [box.min.X, box.min.Y, box.min.Z], "volume": volume,
-        "center": [sum(getattr(s.center(), a) * s.volume for s in solids) / volume for a in "XYZ"],
-        "mass": volume * 1e-9 * material["density"], "solids": len(solids), "faces": len(shape.faces()),
-        "valid": bool(shape.is_valid), "triangles": len(triangles), "cylinders": cylinders(shape)[:MAX_CYLINDERS] if fine else []
-    }, shapes.glb_bytes(points @ shapes.TURN.T / 1000, normals @ shapes.TURN.T, triangles, material)
+    mesh = shapes.tessellate(shape, max(0.01, min(0.1, max(size) / 1000)), 0.2)
+    return {"size": size, "min": low, "volume": volume, "center": [sum(getattr(c, a) * v for v, c in each) / volume for a in "XYZ"],
+            "solids": len(solids), "faces": len(shape.faces()), "valid": bool(shape.is_valid), "triangles": len(mesh[2]), "cylinders": []}, mesh
+
+
+def _glb(mesh, material):
+    from . import catalog, shapes
+    points, normals, triangles = mesh
+    return shapes.glb_bytes(points @ shapes.TURN.T / 1000, normals @ shapes.TURN.T, triangles, catalog.MATERIALS[material])
+
+
+def _mass(volume, material):
+    from . import catalog
+    return volume * 1e-9 * catalog.MATERIALS[material]["density"]
+
+
+def measure_shape(shape, material):
+    """(計測値, .glb)。"""
+    info, mesh = _geometry(shape)
+    return {**info, "mass": _mass(info["volume"], material), "cylinders": cylinders(shape)[:MAX_CYLINDERS]}, _glb(mesh, material)
+
+
+def _way(shape, root):
+    """root から shape への動き（3 行 4 列、mm）。動いていなければ None。"""
+    place = shape.wrapped.Location() * root.wrapped.Location().Inverted()
+    if place.IsIdentity():
+        return None
+    way = place.Transformation()
+    return [[way.Value(r, c) for c in range(1, 5)] for r in range(1, 4)]
+
+
+def _screen(way):
+    """_way を、画面の座標（m、Y が上。(X, Y, Z) = CAD の (x, z, -y)）の 4×4 にする。"""
+    pick, sign = (0, 2, 1), (1, 1, -1)
+    return [v for i in range(3) for v in (*(sign[i] * sign[k] * way[pick[i]][pick[k]] for k in range(3)), sign[i] * way[pick[i]][3] / 1000)] + [0, 0, 0, 1]
 
 
 def clashes(shapes):
@@ -394,24 +507,43 @@ class Session:
     """もとの形を 1 つ預かり、命令の並びを何度でも当て直す。コードは動かさない。
 
     命令を当てた途中の形を覚えておき、変わった所からだけやり直す。触っていない部品は測り直さない。
+    場所だけが違う部品（動かした物、写した物、同じ部品を並べた物）は、計測も三角形も 1 つで済ませ、置き場所を付けて返す。
     """
 
     def __init__(self):
         self.base = {"parts": {}, "materials": {}, "blocks": {}, "groups": {}}
         self.trail = []     # [(命令の文字列, 当てた後の形)]
-        self.measured = {}  # (形の番号, 材質) → (形, 番号, 計測値)
-        self.sent = set()
+        self.loaded = {}    # 受け取ったバイト列の印 → 形。寸法を変えて読み直しても、変わらない部品は同じ物を使う
+        self.bare = {}      # 場所を除いた中身の印 → 形
+        self.geometry = {}  # id(元の形) → (元の形, 計測値, 三角形)
+        self.spots = {}     # id(形) → (形, 置き場所, 大きさと位置)
+        self.sent = {}      # (id(元の形), 材質) → .glb の番号
         self.count = 0
 
+    def _read(self, data):
+        import build123d as b
+        from OCP.TopLoc import TopLoc_Location
+
+        from .solid import placed
+        mark = hashlib.sha256(data).digest()
+        if mark not in self.loaded:
+            shape, text = _shape(data), io.BytesIO()
+            bare = b.Compound.cast(shape.wrapped.Located(TopLoc_Location()))
+            b.export_brep(bare, text)
+            root = self.bare.setdefault(hashlib.sha256(text.getvalue()).digest(), bare)
+            self.loaded[mark] = placed(root, shape.wrapped.Location())
+        return mark, self.loaded[mark]
+
     def load(self, job, blobs):
-        self.__init__()
-        shapes = iter([_shape(d) for d in blobs])
+        read = [self._read(d) for d in blobs]
+        self.loaded, self.trail = dict(read), []
+        shapes = iter([s for _, s in read])
         self.base = {"parts": {n: next(shapes) for n in job["parts"]}, "materials": job["materials"], "groups": job["groups"],
                      "blocks": {n: {**v, "parts": {k: next(shapes) for k in v["parts"]}} for n, v in job["blocks"].items()}}
         return {}, []
 
     def edit(self, job):
-        from .solid import EditError, TITLES, apply_one, check_edits
+        from .solid import EditError, TITLES, apply_one, check_edits, root_of
         edits, made, trail, failed = check_edits(job["edits"]), self.base, [], None
         for i, e in enumerate(edits):
             key = json.dumps(e, sort_keys=True)
@@ -432,18 +564,25 @@ class Session:
 
         def known(shape, material):
             """形の番号と計測値。初めての形なら、.glb も返事に付ける。"""
-            mark = id(shape), material
-            if mark not in self.measured:
-                info, glb = measure_shape(shape, material, False)
-                self.count += 1
-                self.measured[mark] = shape, self.count, info, glb
-            _, number, info, glb = self.measured[mark]
-            first = number not in self.sent
+            root = root_of(shape)
+            if id(root) not in self.geometry:
+                self.geometry[id(root)] = root, *_geometry(root)
+            _, info, mesh = self.geometry[id(root)]
+            if id(shape) not in self.spots:
+                way, spot = _way(shape, root), {k: info[k] for k in ("size", "min", "center")}
+                if way:
+                    flat = all(abs(row[k] - (i == k)) < 1e-12 for i, row in enumerate(way) for k in range(3))  # 平行移動だけ
+                    low, size = ([v + row[3] for v, row in zip(info["min"], way)], info["size"]) if flat else _extent(shape)
+                    spot = {"size": size, "min": low, "center": [sum(a * c for a, c in zip(row, info["center"])) + row[3] for row in way]}
+                self.spots[id(shape)] = shape, _screen(way) if way else None, spot
+            _, matrix, spot = self.spots[id(shape)]
+            first = (id(root), material) not in self.sent
             if first:
-                self.sent.add(number)
-                files.append(glb)
-                self.measured[mark] = shape, number, info, b""
-            return {"material": material, "number": number, "file": first}, info
+                self.count += 1
+                self.sent[id(root), material] = self.count
+                files.append(_glb(mesh, material))
+            return ({"material": material, "number": self.sent[id(root), material], "file": first, "matrix": matrix},
+                    {**info, **spot, "mass": _mass(info["volume"], material)})
         parts = []
         for name, shape in made["parts"].items():
             head, info = known(shape, made["materials"].get(name, job["material"]))
@@ -451,9 +590,13 @@ class Session:
         blocks = _blocks(made["blocks"])
         for name, v in made["blocks"].items():  # 置く前の下見と、一覧の絵に使う
             blocks[name]["shapes"] = [known(s, v["materials"].get(n, job["material"]))[0] for n, s in v["parts"].items()]
-        alive = {id(s) for _, m in [("", self.base), *trail] for box in (m, *m["blocks"].values()) for s in box["parts"].values()}  # 形を離すと、同じ番号が別の形に付くことがある
-        self.measured = {k: v for k, v in self.measured.items() if k[0] in alive}
-        return {"parts": parts, "failed": failed, "alive": [v[1] for v in self.measured.values()], "blocks": blocks, "groups": made["groups"]}, files
+        alive = {id(s): s for _, m in [("", self.base), *trail] for box in (m, *m["blocks"].values()) for s in box["parts"].values()}
+        roots = {id(root_of(s)) for s in alive.values()}
+        self.spots = {k: v for k, v in self.spots.items() if k in alive}  # 形を離すと、同じ番号が別の形に付くことがある
+        self.geometry = {k: v for k, v in self.geometry.items() if k in roots}
+        self.sent = {k: v for k, v in self.sent.items() if k[0] in self.geometry}
+        self.bare = {k: v for k, v in self.bare.items() if id(v) in roots}
+        return {"parts": parts, "failed": failed, "alive": list(self.sent.values()), "blocks": blocks, "groups": made["groups"]}, files
 
     def clash(self):
         parts = self.trail[-1][1]["parts"] if self.trail else self.base["parts"]
@@ -470,6 +613,20 @@ def serve(source, reply, job, blobs):
         except Exception as e:
             wire.send(reply, {"ok": False, "error": _text(e)})
         job, blobs = wire.receive(source, 1 << 30)
+
+
+def stay(source, reply, job):
+    """同じコードを、寸法を変えて何度でも動かす（画面で寸法を変えている間）。別のコードは受けない。"""
+    from . import wire
+    space, first = None, job
+    while True:
+        try:
+            space = space or load(first)
+            answer, files = run({**first, "params": job["params"]}, space)
+            wire.send(reply, {"ok": True, **answer}, files)
+        except BaseException as e:  # コードは sys.exit も投げられる
+            wire.send(reply, {"ok": False, "error": _text(e), "line": _line(e)})
+        job, _ = wire.receive(source, 0)
 
 
 # ---- 隔離が効いているかを、実際に破ろうとして確かめる ----------------------------------
@@ -567,6 +724,8 @@ def main(memory_bytes):
     job, blobs = wire.receive(source, 1 << 30)
     if job["do"] in ("load", "edit"):
         return serve(source, reply, job, blobs)
+    if job["do"] == "run" and job.get("stay"):
+        return stay(source, reply, job)
     try:
         if job["do"] == "run":
             answer, files = run(job)

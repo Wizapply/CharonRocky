@@ -31,7 +31,7 @@ def whole(drawings, *edits):  # noqa: F811
 def test_a_block_is_made_and_placed(drawings):  # noqa: F811
     brass = {"op": "material", "of": ["lid"], "material": "brass"}
     made, parts = whole(drawings, BOX, LID, brass, SET, PUT)
-    assert made["blocks"]["case"] == {"at": [0, 0, 0], "parts": ["a", "lid"], "shapes": [{"material": parts[n]["material"], "sha": parts[n]["sha"]} for n in ("a", "lid")]}
+    assert made["blocks"]["case"] == {"at": [0, 0, 0], "parts": ["a", "lid"], "shapes": [{k: parts[n][k] for k in ("material", "sha", "matrix")} for n in ("a", "lid")]}
     assert made["groups"] == {"case_1": {"block": "case", "parts": ["a", "lid"]}, "two": {"block": "case", "parts": ["two_a", "two_lid"]}}
     assert span(parts["a"]) == [0, 0, 0, 40, 30, 20]                                  # もとの部品は動かない
     assert span(parts["two_a"]) == [70, 0, 0, 100, 40, 20] and span(parts["two_lid"]) == [70, 0, 20, 100, 40, 25]
@@ -49,7 +49,8 @@ def test_a_placement_moves_as_one(drawings):  # noqa: F811
     assert list(made["groups"]) == ["case_1", "c2", "c3", "left"] and {g["block"] for g in made["groups"].values()} == {"case"}
     assert span(parts["lid"]) == [0, 0, 25, 40, 30, 30] and span(parts["c2_lid"]) == [20, 0, 25, 50, 40, 30]
     assert span(parts["c3_lid"]) == [100, 0, 45, 180, 60, 55] and span(parts["m_a"]) == [-40, 0, 5, 0, 30, 25]
-    assert made["blocks"]["case"]["shapes"][0]["sha"] != parts["a"]["sha"] and drawings.file(made["blocks"]["case"]["shapes"][0]["sha"])   # 定義は動かない
+    shape = made["blocks"]["case"]["shapes"][0]
+    assert shape["matrix"] is None and parts["a"]["matrix"][7] == pytest.approx(0.005) and shape["sha"] == parts["a"]["sha"] and drawings.file(shape["sha"])   # 定義は動かない
     assert parts["c3_a"]["material"] == parts["c3_lid"]["material"] == "abs" and not any(n.startswith("p_") for n in parts)
 
 

@@ -2,6 +2,8 @@
 import { Viewer, Matrix4, thumbnail } from './viewer.js';
 import { startCad } from './cad.js';
 import { startChat } from './chat.js';
+import { startLook } from './look.js';
+import { guess } from './guess.js';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...children) => {
@@ -62,9 +64,10 @@ const same = (a, b) => a.part === b.part && a.material === b.material &&
 const saved = () => made ? changed(made) ? null : made.file ? { name: made.file.name, version: made.file.shown, parts: made.parts.length }
   : made.saved ? { name: made.home, version: made.saved, parts: made.parts.length } : null
   : draft && draft.shown && !dirty() ? { name: draft.name, version: draft.shown, parts: 1 } : null;
+// guessed: 画面で先に作った形のまま（正しい計算を待っている）。
 // 図面。base は元の形（依頼 { job } か保存した版 { design, version }。無ければ何もない所から）、values は変えた寸法、edits は手で加えた編集（rocky/solid.py の命令）。
 const sheet = (more) => {
-  const d = { title: '新しい図面', base: null, status: 'done', material: 'steel', params: [], values: {}, edits: [], parts: [], items: [], blocks: {}, groups: {}, checks: [], unchecked: [], failed: null, home: '', titles: {}, undo: [], redo: [], ...more };
+  const d = { title: '新しい図面', base: null, status: 'done', material: 'steel', params: [], values: {}, edits: [], parts: [], items: [], blocks: {}, groups: {}, checks: [], unchecked: [], failed: null, home: '', titles: {}, undo: [], redo: [], guessed: false, ...more };
   return { ...d, kept: stateOf(d) };
 };
 const stateOf = (d) => JSON.stringify([d.title, d.values, d.edits]);
@@ -246,6 +249,7 @@ function holdBuild(reason) {  // 数が足りない間は、古い形のまま�
   clearTimeout(buildTimer);
   building++;
   build = null;
+  working('');
   $('loading').hidden = true;
   fail(reason);
   renderBuild();
@@ -257,15 +261,16 @@ function setParam(key, value) {
   build = null;
   renderHead();
   clearTimeout(buildTimer);
-  buildTimer = setTimeout(() => rebuild(true), 350);
+  buildTimer = setTimeout(() => rebuild(true), 120);
 }
 
 async function rebuild(keepView) {
   clearTimeout(buildTimer);
   const mine = ++building;
   fail('');
-  $('loadingText').textContent = catalog.kernelReady ? '形を作っています…' : '形状エンジンを準備しています（初回は少し待ちます）…';
-  $('loading').hidden = false;
+  const text = catalog.kernelReady ? '形を作っています…' : '形状エンジンを準備しています（初回は少し待ちます）…';
+  if (keepView && viewer?.parts.size) working(text);  // 前の形を見せたまま待つ
+  else { $('loadingText').textContent = text; $('loading').hidden = false; }
   try {
     const b = await api('build', specOf(draft));
     const glb = await (await fetch('api/builds/' + b.key + '/part.glb')).arrayBuffer();
@@ -279,6 +284,7 @@ async function rebuild(keepView) {
     build = null;
     fail(e.message);
   }
+  working('');
   $('loading').hidden = true;
   renderBuild();
   renderHead();
@@ -304,23 +310,25 @@ function setSheet(d, keepView) {
   building++;
   draft = build = null;
   made = d;
+  working('');
   $('loading').hidden = true;
   fail('');
   $('cadRibbon').hidden = $('cadLine').hidden = false;
   if (viewer) { viewer.drawing = true; viewer.show(tinted(d), keepView); }
   renderSheet();
   setHash();
+  if (d.guessed) confirm();
   const home = d.home;
   if (home && past.name !== home) api('designs/' + encodeURIComponent(home)).then((v) => { past = v; renderLists(); renderHead(); }, () => {});
 }
 
-// 同じブロックから置いた物は、同じ色にする
+// 同じブロックから置いた物は、同じ色にする。外形も付ける
 function tinted(d) {
   const from = new Map(Object.values(d.groups).flatMap((g) => g.parts.map((n, i) => [n, g.block + '/' + i]))), order = new Map();
-  return d.items.map((item) => {
+  return d.items.map((item, i) => {
     const key = from.get(item.name) || item.name;
     if (!order.has(key)) order.set(key, order.size);
-    return { ...item, tint: order.get(key) };
+    return { ...item, tint: order.get(key), span: d.parts[i]?.min ? d.parts[i] : null };
   });
 }
 
@@ -357,19 +365,56 @@ const jobSheet = (j) => sheet({ id: j.id, title: j.title || '', base: { job: j.i
 function showJob(j, files, keepView) {
   const from = sent?.id === j.id ? sent.from : null;
   cad?.stop();
-  setSheet({ ...jobSheet(j), undo: from ? [...from.undo, from] : [],
+  setSheet({ ...jobSheet(j), guessed: j.status !== 'running' && j.parts.length > 0, undo: from ? [...from.undo, from] : [],
     items: j.parts.map((p, i) => ({ name: p.name, key: p.sha, buffer: files[i], matrix: p.matrix && new Matrix4().set(...p.matrix) })) }, keepView);
   if (keepView) viewer?.fit();  // 向きはそのまま。直して大きくなっても、はみ出さないように
 }
 
-async function shape(d) {  // 図面の形を作り直す
+async function shape(d) {  // 図面の形を、サーバーに計算してもらう
   if (!d.base && !d.edits.length) { Object.assign(d, { parts: [], items: [], blocks: {}, groups: {}, failed: null }); return; }
   const r = await api('solid', { base: d.base, params: d.values, edits: d.edits });
-  d.items = await Promise.all(r.parts.map(async (p) => ({ name: p.name, key: p.sha, buffer: await glb(p.sha, 'api/solid/' + p.sha + '.glb') })));
+  d.items = await Promise.all(r.parts.map(async (p) => ({ name: p.name, key: p.sha, buffer: await glb(p.sha, 'api/solid/' + p.sha + '.glb'), matrix: p.matrix && new Matrix4().set(...p.matrix) })));
   d.parts = r.parts;
   d.blocks = r.blocks;
   d.groups = r.groups;
   d.failed = r.failed;
+}
+
+// 先に見せた形を、裏で正しい計算に差し替える。続けて命令が来たら、最後の図面だけを頼む。設計を開いたときも、次の命令を待たせないようにここで準備する。
+let confirming = false;
+async function confirm() {
+  if (confirming) return;
+  confirming = true;
+  while (made?.guessed) {
+    const d = made, now = { ...d };
+    let error = '';
+    try { await shape(now); } catch (e) { error = e.message; }
+    if (error) {
+      if (made !== d) continue;
+      if (changed(d)) cad.say('形を確かめられません: ' + error + '（次の操作でもう一度試します）', 'rkBad');
+      break;
+    }
+    const back = now.failed && [...d.undo].reverse().find((u) => u.edits.length <= now.failed.index && !u.failed);
+    if (!back) Object.assign(d, { parts: now.parts, items: now.items, blocks: now.blocks, groups: now.groups, failed: now.failed, guessed: false });
+    if (made !== d) continue;
+    if (back) {  // 当てられない命令があった。その手前まで戻す
+      cad.stop();
+      cad.say(now.failed.error + (d.edits.length - back.edits.length > 1 ? '（この命令から後の ' + (d.edits.length - back.edits.length) + ' 個を取り消しました）' : ''), 'rkBad');
+      setSheet({ ...back, redo: [] }, back.parts.length > 0);
+      aim();
+      continue;
+    }
+    viewer?.show(tinted(d), true);
+    renderSheet();
+  }
+  confirming = false;
+}
+
+let waiting = 0;  // 待たせている計算。短ければ何も出さない
+function working(text) {
+  clearTimeout(waiting);
+  $('working').hidden = true;
+  if (text) waiting = setTimeout(() => { $('workingText').textContent = text; $('working').hidden = false; }, 400);
 }
 
 // 図面を変える。make(図面) が、変える項目を返す。append: 最後に足した編集がだめなら、無かったことにする。{ ok, error }
@@ -379,9 +424,15 @@ function change(make, append) {
     const from = made;
     if (!from || from.status === 'running') return { ok: false, error: 'AI が作っている間は変えられません' };
     if (append && from.failed) return { ok: false, error: '編集 ' + (from.failed.index + 1) + ' を当てられないままです。先に、インスペクターの履歴で直すか、元に戻してください' };
-    const next = { ...from, ...make(from), undo: [...from.undo, from].slice(-100), redo: [], checks: [], unchecked: [] };
-    const late = setTimeout(() => { $('loadingText').textContent = '形を作り直しています…'; $('loading').hidden = false; }, 400);
-    try { await shape(next); } catch (e) { return { ok: false, error: e.message }; } finally { clearTimeout(late); $('loading').hidden = true; }
+    const next = { ...from, ...make(from), undo: [...from.undo, from].slice(-100), redo: [], checks: [], unchecked: [], guessed: false };
+    const quick = append && viewer && guess(next, next.edits.at(-1), { materials: catalog.materials, file: (sha) => glbs.get(sha) });
+    if (quick) {
+      setSheet({ ...next, ...quick, guessed: true }, from.parts.length > 0);
+      aim();
+      return { ok: true };
+    }
+    working(append ? '計算しています…' : '変えた値を反映しています…');
+    try { await shape(next); } catch (e) { return { ok: false, error: e.message }; } finally { working(''); }
     if (made !== from) return { ok: false, error: '図面が替わったので、やめました' };
     if (append && next.failed?.index === next.edits.length - 1) return { ok: false, error: next.failed.error };
     if (next.failed) cad.say('編集 ' + (next.failed.index + 1) + ' から先を当てられません: ' + next.failed.error + '（履歴で直すか、元に戻してください）', 'rkBad');
@@ -453,7 +504,7 @@ async function openDesign(name, version, force) {
       chat.left();
       setSheet({ ...sheet({ title: b.title, base: { design: name, version: v }, material: spec.material, parts: b.parts, blocks: b.blocks || {}, groups: b.groups || {}, unchecked: b.unchecked, checks: b.checks, edits: b.edits, titles: b.titles, home: name,
         params: Object.entries(spec.params).map(([n, value]) => ({ name: n, title: b.labels?.[n] || '', value, source: b.sources[n] })), file: { name, shown: v } }), undo,
-      items: b.parts.map((p, i) => ({ name: p.name || name, key: p.sha, buffer: files[i], matrix: new Matrix4().makeTranslation(...p.origin) })) }, keep);
+      items: b.parts.map((p, i) => ({ name: p.name || name, key: p.sha, buffer: files[i], matrix: new Matrix4().makeTranslation(...p.origin) })), guessed: true }, keep);
       aim();
       return;
     }
@@ -589,7 +640,7 @@ function openPalette(name) {
   renderPalette();
 }
 
-// ブロックの中の部品の .glb。保存した設計や AI の結果には形が付いていないので、図面を作り直してもらう。
+// ブロックの中の部品（Viewer.show と同じ書き方）。保存した設計や AI の結果には形が付いていないので、図面を作り直してもらう。
 async function blockShapes(name) {
   const { blocks, base, values, edits } = made;
   if (!blocks[name].shapes) {
@@ -597,14 +648,14 @@ async function blockShapes(name) {
     await asking.get(blocks);
   }
   if (!blocks[name].shapes) throw new Error('ブロック ' + name + ' の形を読めません');
-  return Promise.all(blocks[name].shapes.map((s) => glb(s.sha, 'api/solid/' + s.sha + '.glb')));
+  return Promise.all(blocks[name].shapes.map(async (s) => s.item || { key: s.sha, buffer: await glb(s.sha, 'api/solid/' + s.sha + '.glb'), matrix: s.matrix && new Matrix4().set(...s.matrix) }));
 }
 
 async function picture(name, ico) {
   const blocks = made.blocks;
   try {
-    const buffers = await blockShapes(name), key = blocks[name].shapes.map((s) => s.sha).join();
-    if (!pictures.has(key)) pictures.set(key, thumbnail(buffers));
+    const items = await blockShapes(name), key = items.map((s) => s.key + (s.matrix?.elements.join() || '')).join();
+    if (!pictures.has(key)) pictures.set(key, thumbnail(items));
     ico.replaceChildren(el('img', { src: pictures.get(key), alt: '' }));
   } catch (e) { ico.title = e.message; }  // 絵が無くても、置くことはできる
 }
@@ -728,9 +779,6 @@ function bind() {
   if (viewer) {
     $('fit').onclick = () => viewer.fit();
     for (const b of document.querySelectorAll('[data-view]')) b.onclick = () => viewer.look(b.dataset.view);
-    $('edges').onclick = () => { viewer.showEdges = $('edges').classList.toggle('on'); viewer.apply(); };
-    $('section').onclick = () => { viewer.cutting = $('section').classList.toggle('on'); $('cut').hidden = !viewer.cutting; viewer.apply(); };
-    $('cut').oninput = () => { viewer.cutAt = $('cut').valueAsNumber; viewer.apply(); };
     $('showGrid').onchange = () => { viewer.showGrid = $('showGrid').checked; viewer.apply(); };
   }
   addEventListener('keydown', (e) => {
@@ -786,9 +834,10 @@ async function main() {
     onSend: (j) => { if (draft) setSheet(sheet({})); sent = { id: j.id, from: made.parts.length ? made : null }; }, onShape: showJob, onSave: (j) => saveMade(jobSheet(j)),
     onUpdate: (j) => { if (made?.base?.job === j.id && !changed(made)) { made = { ...made, ...jobSheet(j), undo: made.undo, items: made.items }; renderSheet(); } } });
   if (viewer) {
+    const view = startLook({ $, viewer });
     cad = startCad({ $, el, viewer, doc: () => made, change, materials: () => catalog.materials,
       clashes: async () => (await api('solid/clashes', { base: made.base, params: made.values, edits: made.edits })).clashes,
-      act: { undo: () => travel(true), redo: () => travel(false), fresh: newSheet, save, look: (name) => viewer.look(name), block: blockShapes, palette: openPalette, blocked: () => $('placeDialog').open || uiDialogOpen(),
+      act: { undo: () => travel(true), redo: () => travel(false), fresh: newSheet, save, look: (name) => viewer.look(name), view, block: blockShapes, palette: openPalette, blocked: () => $('placeDialog').open || uiDialogOpen(),
         param: (part, key) => partOf(part)?.params.find((p) => p.key === key) } });
   }
   bind();
@@ -800,6 +849,7 @@ async function main() {
   setInterval(() => { if (!document.hidden) poll(); }, 3000);
   await openHash();
   if (!draft && !made && (request || !await chat.resume())) freshSheet();
+  cad?.begin();
 }
 
 main().catch((e) => { console.error(e); $('link').textContent = e.message; });

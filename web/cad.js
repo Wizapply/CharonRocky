@@ -1,5 +1,6 @@
 // 手で作図する所。AutoCAD のソリッドと同じ流れで、リボンかコマンド行から命令を選び、点や数を順に答える。
-// 形を作るのはサーバー（rocky/solid.py）。ここは命令（JSON）を組み立て、下見を見せるだけ。
+// 正しい形を作るのはサーバー（rocky/solid.py）。ここは命令（JSON）を組み立て、下見を見せるだけ。
+import { MAX_PARTS } from './guess.js';
 import { moveMatrix, placeMatrix } from './viewer.js';
 
 const AXES = { X: 'x', Y: 'y', Z: 'z' };
@@ -22,10 +23,9 @@ const RIBBON = [
     ['EXPLODE', '💥', '分解', 'ブロックを、ばらの部品に戻す', 'X'], ['PART', '🔩', '標準部品', 'ボルト・軸受・歯車などを、下の一覧から選んで置く']]],
   ['確認', [['DIST', '📏', '距離', '2 点の距離を測る', 'DI'], ['INTERFERE', '⚠', '干渉', '部品どうしが重なっていないか調べる', 'INF'], ['HIDE', '👁', '隠す', '選んだ部品を隠す。何も選んでいなければ全部出す', 'H']]],
 ];
-const OTHER = [['UNDO', 'U'], ['REDO'], ['ZOOM', 'Z', 'FIT'], ['TOP'], ['FRONT'], ['RIGHT'], ['ISO'], ['NEW'], ['SAVE', 'QSAVE'], ['HELP', '?']];
+const OTHER = [['UNDO', 'U'], ['REDO'], ['ZOOM', 'Z', 'FIT'], ['TOP'], ['FRONT'], ['RIGHT'], ['ISO'], ['PERSPECTIVE', 'PERS'], ['XRAY', 'XR'], ['SECTION', 'SEC', 'SECTIONPLANE'], ['NEW'], ['SAVE', 'QSAVE'], ['HELP', '?']];
 const COMMANDS = new Map([...RIBBON.flatMap(([, list]) => list.map(([id, , , , ...more]) => [id, ...more])), ...OTHER].flatMap((names) => names.map((n) => [n, names[0]])));
 
-const MAX_PARTS = 256;  // solid.py と同じ
 const NAME = /^[\p{L}_][\p{L}\p{N}_-]{0,39}$/u;
 
 class Cancel extends Error {}
@@ -44,6 +44,8 @@ export function startCad({ $, el, viewer, doc, change, act, materials, clashes }
   let mouse = null;      // canvas の中の位置
   let hover = '';
   let busy = false;
+  let ready = false;     // 最初の図面ができた
+  const later = [];      // 計算の間（と、最初の図面ができる前）に打たれた Enter。後で順に入れる
   let last = { r: 2, d: 2, t: 2 };
   let base = null;       // 直前に指した点（相対座標の元）
   const mode = { snap: true, ortho: false, osnap: true };
@@ -82,13 +84,14 @@ export function startCad({ $, el, viewer, doc, change, act, materials, clashes }
   }
 
   function cancel() {
+    later.length = 0;
     if (wait) { const w = wait; wait = null; w.reject(new Cancel()); } else if (!command) select([]);
     $('cadInput').value = '';
   }
 
   function showPrompt() {
     const w = wait;
-    $('cadPrompt').textContent = busy ? '作っています…' : w ? command + '  ' + w.prompt + (w.def !== undefined ? ' <' + (typeof w.def === 'number' ? text(w.def) : w.def) + '>' : '') + ':' : 'コマンド:';
+    $('cadPrompt').textContent = busy ? '計算しています…' : w ? command + '  ' + w.prompt + (w.def !== undefined ? ' <' + (typeof w.def === 'number' ? text(w.def) : w.def) + '>' : '') + ':' : 'コマンド:';
     $('cadKeys').replaceChildren(...Object.entries(w?.keys || {}).map(([k, t]) => el('button', { type: 'button', textContent: t + '(' + k + ')', onclick: () => { enter(k); $('cadInput').focus(); } })),
       ...(w?.picks || []).map((t) => el('button', { type: 'button', textContent: t, onclick: () => { enter(t); $('cadInput').focus(); } })));
     $('cadInput').placeholder = w ? w.kind !== 'point' ? '' : w.from ? '30,20（前の点からの差。#30,20 なら図面の座標）' : 'クリックするか、10,20' : on() ? '命令（BOX、CYL、SU、F …）か、上のボタン' : '';
@@ -147,14 +150,22 @@ export function startCad({ $, el, viewer, doc, change, act, materials, clashes }
 
   async function commit(edit) {
     busy = true;
+    const slow = setTimeout(showPrompt, 300);  // すぐ終わるなら、表示を変えない
+    const made = await change((d) => ({ edits: [...d.edits, edit] }), true);
+    clearTimeout(slow);
+    busy = false;
     viewer.preview([]);
     viewer.mark({});
-    showPrompt();
-    const made = await change((d) => ({ edits: [...d.edits, edit] }), true);
-    busy = false;
+    setTimeout(catchUp);
     if (!made.ok) { say(made.error, 'rkBad'); return false; }
     say(describe(edit), 'done');
     return true;
+  }
+
+  function catchUp() {  // 計算の間に打った分を、順に入れる
+    if (busy || !ready || !later.length) return;
+    enter(later.shift());
+    setTimeout(catchUp);
   }
 
   // ---- 命令 ------------------------------------------------------------------
@@ -332,11 +343,11 @@ export function startCad({ $, el, viewer, doc, change, act, materials, clashes }
       const names = Object.keys(doc().blocks);
       if (!names.length) throw new Error('この図面には、まだブロックがありません。部品を選んで BLOCK でまとめてください');
       name ??= names.length === 1 ? names[0] : await ask('text', '置くブロックの名前', { picks: names, def: names.at(-1), check: (t) => t in doc().blocks ? '' : 'ブロック ' + t + ' はありません' });
-      const block = doc().blocks[name], buffers = await act.block(name);
+      const block = doc().blocks[name], items = await act.block(name);
       let angle = 0;
       for (let first = true; ;) {
         const at = await point(name + ' を置く点を指定' + (first ? '' : '（Enter で終わる）'), { from: null, any: true, empty: !first, keys: { R: '回す' },
-          preview: (p) => buffers.map((buffer) => ({ buffer, matrix: placeMatrix(block.at, p, 'z', angle) })), tip: (p) => p.map(text).join(', ') });
+          preview: (p) => items.map((item) => ({ item, matrix: placeMatrix(block.at, p, 'z', angle) })), tip: (p) => p.map(text).join(', ') });
         if (at === null) return;
         if (at === 'R') { angle = await number('向きを指定（度）', { min: -360, max: 360, def: (angle + 90) % 360, idle: true }); continue; }
         if (!await commit({ op: 'place', name: copies([name], 1)[0], block: name, at: at.map((v) => round(v)), axis: 'z', angle })) return;
@@ -381,10 +392,21 @@ export function startCad({ $, el, viewer, doc, change, act, materials, clashes }
     async REDO() { act.redo(); },
     async ZOOM() { viewer.fit(); },
     async TOP() { act.look('top'); }, async FRONT() { act.look('front'); }, async RIGHT() { act.look('right'); }, async ISO() { act.look('iso'); },
+    async PERSPECTIVE() { act.view.lens(); },
+    async SECTION() { act.view.section(); },
+    async XRAY() {  // 選んであれば、その部品だけを半透明にする
+      const of = [...viewer.parts.values()].filter((p) => selected.has(p.name));
+      if (!of.length) { act.view.xray(); return; }
+      const to = of.every((p) => p.state === 1) ? 0 : 1;
+      for (const p of of) p.state = to;
+      viewer.apply();
+      render();
+    },
     async NEW() { act.fresh(); },
     async SAVE() { act.save(); },
     async HELP() {
       for (const [, list] of RIBBON) for (const [id, , title, note, short] of list) say((short && short.length < id.length ? short + ' / ' : '') + id + '  ' + title + ': ' + note);
+      say('PERS  透視と平行の切り替え、XR  半透明（選んであれば、その部品だけ）、SEC  断面（3D の上で Shift+ホイールで動かす）');
       say('点: 10,20 か 10,20,5。2 点目からは前の点からの差（#10,20 なら図面の座標、50<30 なら距離と角度）。数だけなら、マウスの向きへその距離');
       say('右クリック・Enter・スペース: 決定か、前の命令のくり返し。Esc: やめる。F3 吸い付き、F8 直交、F9 目盛り');
     },
@@ -402,6 +424,7 @@ export function startCad({ $, el, viewer, doc, change, act, materials, clashes }
     command = '';
     wait = null;
     busy = false;
+    setTimeout(catchUp);
     viewer.preview([]);
     viewer.mark({});
     viewerMark(null);
@@ -431,6 +454,7 @@ export function startCad({ $, el, viewer, doc, change, act, materials, clashes }
   }
 
   function enter(raw) {
+    if (busy || !ready) { later.push(raw); $('cadInput').value = ''; return; }
     const t = raw.trim(), w = wait;
     $('cadInput').value = '';
     if (!w) {
@@ -601,7 +625,7 @@ export function startCad({ $, el, viewer, doc, change, act, materials, clashes }
     const value = e.op === 'box' || e.op === 'wedge' ? e.size.map(text).join(' × ') : e.op === 'cylinder' ? 'φ' + text(e.r * 2) + ' × ' + text(e.h) : e.op === 'sphere' ? 'φ' + text(e.r * 2)
       : e.op === 'subtract' ? '− ' + e.by.join('・') : e.op === 'fillet' ? 'R' + text(e.r) + '・' + e.edges.length + ' 辺' : e.op === 'chamfer' ? 'C' + text(e.d) + '・' + e.edges.length + ' 辺'
         : e.op === 'press' ? (e.d > 0 ? '+' : '') + text(e.d) : e.op === 'rename' ? '→ ' + e.name : e.op === 'material' ? '→ ' + (materials().find((m) => m.id === e.material)?.title || e.material) : e.op === 'rotate' ? text(e.angle) + '°'
-          : e.op === 'shell' ? '肉厚 ' + text(e.t) : e.op === 'scale' ? '× ' + text(e.by) : e.op === 'move' ? e.by.map(text).join(', ') : e.op === 'copy' || e.op === 'polar' ? '× ' + e.names.length : '';
+          : e.op === 'shell' ? '肉厚 ' + text(e.t) : e.op === 'scale' ? '× ' + text(e.by) : e.op === 'move' ? e.by.map(text).join(', ') : e.op === 'copy' || e.op === 'polar' ? '× ' + e.names.length / e.of.length : '';
     if (e.op === 'block') return TITLES.block + ' ' + e.name + '（' + of + '）';
     if (e.op === 'place') return TITLES.place + ' ' + e.name + '（' + e.block + '）';
     return TITLES[e.op] + ' ' + of + (value ? ' ' + value : '');
@@ -734,7 +758,7 @@ export function startCad({ $, el, viewer, doc, change, act, materials, clashes }
   const input = $('cadInput');
   input.onkeydown = (e) => {
     if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!busy) enter(input.value); }
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); enter(input.value); }
   };
   addEventListener('keydown', (e) => {
     if (!on() || act.blocked()) return;
@@ -753,7 +777,7 @@ export function startCad({ $, el, viewer, doc, change, act, materials, clashes }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === 'Delete' && !input.value && selected.size && !command) { run('ERASE'); return; }
     if (e.target !== input && (e.key.length === 1 || e.key === 'Enter')) {  // どこで打っても、コマンド行に入る
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); if (!busy) enter(input.value); } else input.focus();
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); enter(input.value); } else input.focus();
     }
   });
 
@@ -770,6 +794,7 @@ export function startCad({ $, el, viewer, doc, change, act, materials, clashes }
   };
 
   return {
+    begin() { ready = true; if (doc()) catchUp(); else later.length = 0; },  // 最初の図面ができた
     say, run, select, render,
     busy: () => busy || !!command,
     changed() {  // 図面が替わったか、部品が増減した

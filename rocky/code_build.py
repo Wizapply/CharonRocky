@@ -133,14 +133,23 @@ def run_code(sandbox, code, params=None, material="steel", timeout=60, checked=T
     形は、部品の後に、ブロックの定義の物が続く。blocks には、定義の中の材質（materials）も付く。
     """
     params = params or {}
+    _given(code, params, material)
+    made, shapes, attempts = _ask(sandbox, {"do": "run", "code": code, "params": params, "checked": bool(checked)},
+                                  (), timeout, MAX_SHAPES)
+    return _ran(made, shapes, params, material), shapes, attempts
+
+
+def _given(code, params, material):
     if not isinstance(code, str) or len(code.encode("utf-8", "replace")) > MAX_CODE:
         raise CodeError("コードが長すぎます")
     if not isinstance(params, dict) or not all(isinstance(k, str) and _number(v) for k, v in params.items()):
         raise CodeError("寸法は、名前と数の組にしてください")
     if material not in catalog.MATERIALS:
         raise CodeError("材質が正しくありません")
-    made, shapes, attempts = _ask(sandbox, {"do": "run", "code": code, "params": params, "checked": bool(checked)},
-                                  (), timeout, MAX_SHAPES)
+
+
+def _ran(made, shapes, params, material):
+    """コードの返事を確かめて、使う形に揃える。"""
     used, names, frames, materials = made.get("params"), made.get("parts"), made.get("frames"), made.get("materials")
     _need(isinstance(used, dict) and len(used) <= 200 and all(_NAME.match(k) and _number(v) for k, v in used.items())
           and all(used.get(k) == v for k, v in params.items()), "寸法")
@@ -155,7 +164,7 @@ def run_code(sandbox, code, params=None, material="steel", timeout=60, checked=T
         _NAME.match(k) and isinstance(f, dict) and set(f) == {"at", "axis"} and _vector(f["at"]) and _vector(f["axis"])
         for k, f in frames.items()), "基準の位置")
     _need(isinstance(materials, dict) and all(k in names and isinstance(v, str) and v in catalog.MATERIALS for k, v in materials.items()), "部品ごとの材質")
-    return {"params": used, "frames": frames, "parts": names, "materials": [materials.get(n, material) for n in names], **blocks}, shapes, attempts
+    return {"params": used, "frames": frames, "parts": names, "materials": [materials.get(n, material) for n in names], **blocks}
 
 
 def _overlaps(found, names):
@@ -192,12 +201,50 @@ def build_code(sandbox, code, params=None, material="steel", timeout=60, checked
             "clashes": overlaps, "blocks": {n: {"at": v["at"], "parts": v["parts"]} for n, v in made["blocks"].items()}, "groups": made["groups"]}
 
 
+class CodeSession:
+    """同じコードを、寸法を変えながら動かす。コードは 1 つだけで、測るのは別のプロセス（EditSession）。
+
+    組立のコードでは、読む寸法が変わっていない部品を作り直さない。
+    """
+
+    def __init__(self, sandbox, code):
+        self._sandbox, self._code = sandbox, code
+        self._worker, self._noted = sandbox.worker(), 0
+
+    def run(self, params, material, timeout=120):
+        """run_code と同じ (返事, [形])。コードの失敗（CodeError）の後も、続けて使える。"""
+        _given(self._code, params, material)
+        message = {"do": "run", "params": params, "code": self._code, "checked": True, "stay": True}
+        try:
+            made, shapes = self._worker.ask(message, (), timeout, MAX_SHAPES)
+        except SandboxError as e:
+            raise CodeError(str(e), None, self._worker.attempts) from e
+        finally:
+            if tried := self._worker.attempts[self._noted:]:
+                _record(self._sandbox, self._code, tried)
+                self._noted += len(tried)
+        if made.get("ok") is not True:
+            line = made.get("line")
+            raise CodeError(str(made.get("error", "作れませんでした"))[:2000], line if type(line) is int else None, self._worker.attempts)
+        return _ran(made, shapes, params, material), shapes
+
+    def running(self):
+        return self._worker.running()
+
+    def close(self):
+        self._worker.close()
+
+
 class EditSession:
     """画面で編集している間、隔離したプロセスを 1 つ使い続ける。返事はコードの物と同じに確かめる。"""
 
     def __init__(self, sandbox, names, materials, shapes, blocks, groups):
         self._worker = sandbox.worker()
         self._files = {}  # 番号 → .glb
+        self.load(names, materials, shapes, blocks, groups)
+
+    def load(self, names, materials, shapes, blocks, groups):
+        """もとの形を渡す。2 度目からは、前と同じ部品を測り直さない（寸法を変えたとき）。"""
         self._call({"do": "load", "parts": names, "materials": materials, "blocks": blocks, "groups": groups}, shapes)
 
     def _call(self, message, blobs=(), timeout=60):
@@ -207,7 +254,10 @@ class EditSession:
         return answer, files
 
     def edit(self, edits, material):
-        """{"parts": [{"name", "material", "glb", 計測値…}], "blocks"（"shapes": [{"material", "glb"}] つき）, "groups", "failed": {"index", "error"} か None}。"""
+        """{"parts": [{"name", "material", "glb", "matrix", 計測値…}], "blocks"（"shapes": [{"material", "glb", "matrix"}] つき）, "groups", "failed": {"index", "error"} か None}。
+
+        matrix は .glb の置き場所（画面の座標の 4×4）。None なら、そのまま。
+        """
         answer, files = self._call({"do": "edit", "edits": edits, "material": material})
         parts, failed, files = answer.get("parts"), answer.get("failed"), iter(files)
         _need(isinstance(parts, list) and len(parts) <= MAX_PARTS, "部品の数")
@@ -221,7 +271,9 @@ class EditSession:
                 _check_glb(glb)
                 self._files[p["number"]] = glb
             _need(p["number"] in self._files, ".glb")
-            return {"material": p["material"], "glb": self._files[p["number"]]}
+            m = p.get("matrix")
+            _need(m is None or isinstance(m, list) and len(m) == 16 and all(map(_number, m)), "置き場所")
+            return {"material": p["material"], "glb": self._files[p["number"]], "matrix": m}
         for p in parts:
             _need(_sizes(p) and isinstance(p.get("name"), str) and _NAME.match(p["name"]), "計測値")
             result.append({"name": p["name"], **shape(p), **{k: p[k] for k in (

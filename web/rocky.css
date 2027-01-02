@@ -9,8 +9,19 @@
 #stage, #stage * { cursor: default; }
 #stage #view { cursor: grab; }
 #stage button, #stage input { cursor: pointer; }
-#cut { width: 120px; margin: 0 6px; }
-#cut[hidden], #loading[hidden], #viewError[hidden] { display: none !important; }
+#cutBar { pointer-events: auto; max-width: 100%; box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; gap: 3px; padding: 4px;
+          background: rgba(23,24,28,.82); border: 1px solid rgba(58,61,69,.85); border-radius: 8px; }
+#cutBar button { margin: 0; padding: 4px 9px; font-size: 12.5px; line-height: 1.25; background: transparent; color: #c9ced6; border: 1px solid transparent; border-radius: 5px; }
+#cutBar button:hover { background: rgba(58,69,83,.9); }
+#cutBar button.on { background: #2f4a72; border-color: #4a70ad; color: #eaf1fb; }
+#cutBar .gzSep { width: 1px; height: 16px; background: #3a3d45; margin: 0 3px; }
+#cutBar .unit { font-size: 11.5px; color: #8b93a0; }
+#cutPlay { min-width: 34px; }
+#gizmoBar [data-lens], #xray, #section { font-size: 12.5px; }
+#cut { width: 190px; margin: 0 6px; }
+#cutAt { width: 74px; margin: 0; padding: 2px 4px; }
+#clear { width: 80px; margin: 0 6px; }
+#cutBar[hidden], #clear[hidden], #loading[hidden], #viewError[hidden] { display: none !important; }
 #viewError { position: absolute; left: 12px; right: 12px; bottom: 48px; padding: 8px 12px; border-radius: 6px;
              background: #4a2a2aee; color: #ffd9d9; border: 1px solid #8a4a4a; font-size: 12px; }
 .rkHead { font-size: 13px; padding: 5px 11px; margin: 0; background: #2f5ea8; border: 1px solid #3d6fc0; border-radius: 5px; }
@@ -28,6 +39,10 @@
 .rkCheckRow span:last-child { margin-left: auto; text-align: right; }
 #measure div { display: flex; justify-content: space-between; gap: 8px; }
 #sidebar .edRow input.bad { border-color: #c0604a; }
+#working { position: absolute; right: 12px; top: 12px; z-index: 3; display: flex; gap: 8px; align-items: center; padding: 5px 11px; font-size: 12.5px; color: #cfd6e2;
+           background: #17181ce0; border: 1px solid #3a3d45; border-radius: 8px; pointer-events: none; }
+#working[hidden] { display: none; }
+#working .spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid #303239; border-top-color: #9fb4d2; animation: spin .9s linear infinite; }
 #sizeLabel { position: absolute; right: 12px; bottom: 12px; font: 12px/1.6 ui-monospace, Consolas, monospace; color: #cfd6e2;
              background: #17181ccc; padding: 4px 9px; border-radius: 6px; pointer-events: none; }
 #sizeLabel[hidden] { display: none; }

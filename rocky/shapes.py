@@ -14,6 +14,9 @@ from bd_warehouse.fastener import HexNut, PlainWasher, SocketHeadCapScrew
 from bd_warehouse.gear import SpurGear
 from build123d import (Align, Axis, Box, Cylinder, GeomType, Pos, RectangleRounded, Rectangle, Rot,
                        export_step, extrude)
+from OCP.BRep import BRep_Tool
+from OCP.TopAbs import TopAbs_Orientation
+from OCP.TopLoc import TopLoc_Location
 
 from . import catalog
 from .hull import hull_center
@@ -72,24 +75,29 @@ BUILDERS = {
 def tessellate(shape, tolerance, angle):
     """面ごとに三角形へ分ける。角は立ち、円筒は滑らかに見える法線を付ける。"""
     shape.mesh(tolerance, angle)
-    points, normals, indices, base = [], [], [], 0
+    points, indices, base = [], [], 0
     for face in shape.faces():
-        verts, tris = face.tessellate(tolerance, angle)
-        if not tris:
+        place = TopLoc_Location()
+        mesh = BRep_Tool.Triangulation_s(face.wrapped, place)
+        if mesh is None or not mesh.NbTriangles():
             continue
-        v = np.array([(q.X, q.Y, q.Z) for q in verts], dtype=np.float64)
-        t = np.array(tris, dtype=np.uint32)
-        cross = np.cross(v[t[:, 1]] - v[t[:, 0]], v[t[:, 2]] - v[t[:, 0]])
-        n = np.zeros_like(v)
-        for k in range(3):
-            np.add.at(n, t[:, k], cross)
-        length = np.linalg.norm(n, axis=1, keepdims=True)
-        n = np.divide(n, length, out=np.tile([0.0, 0.0, 1.0], (len(n), 1)), where=length > 1e-12)
+        v = np.array([(q.X(), q.Y(), q.Z()) for q in map(mesh.Node, range(1, mesh.NbNodes() + 1))], dtype=np.float64)
+        if not place.IsIdentity():
+            way = place.Transformation()
+            m = np.array([[way.Value(r, c) for c in range(1, 5)] for r in range(1, 4)])
+            v = v @ m[:, :3].T + m[:, 3]
+        t = np.array([(q.Value(1), q.Value(2), q.Value(3)) for q in map(mesh.Triangle, range(1, mesh.NbTriangles() + 1))], dtype=np.uint32) - 1
+        if face.wrapped.Orientation() == TopAbs_Orientation.TopAbs_REVERSED:
+            t = t[:, [0, 2, 1]]
         points.append(v)
-        normals.append(n)
-        indices.append(t + base)
+        indices.append(t + np.uint32(base))
         base += len(v)
-    return np.vstack(points), np.vstack(normals), np.vstack(indices)
+    v, t = np.vstack(points), np.vstack(indices)
+    # 頂点は面ごとに分かれているので、まとめて足しても、隣の面の向きは混ざらない
+    cross = np.cross(v[t[:, 1]] - v[t[:, 0]], v[t[:, 2]] - v[t[:, 0]])
+    n = np.stack([sum(np.bincount(t[:, k], cross[:, a], len(v)) for k in range(3)) for a in range(3)], axis=1)
+    length = np.linalg.norm(n, axis=1, keepdims=True)
+    return v, np.divide(n, length, out=np.tile([0.0, 0.0, 1.0], (len(n), 1)), where=length > 1e-12), t
 
 
 def _linear(c):

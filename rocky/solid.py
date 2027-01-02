@@ -339,8 +339,8 @@ def apply_one(made, e):
         if e["block"] not in blocks:
             raise EditError(f"ブロック {e['block']} がありません")
         block = blocks[e["block"]]
-        by = b.Pos(*(v - o for v, o in zip(e["at"], block["at"])))
-        lay(e["name"], e["block"], [((by * s).rotate(b.Axis(tuple(e["at"]), AXES[e["axis"]]), e["angle"]), block["materials"].get(n)) for n, s in block["parts"].items()])
+        way = _shift(v - o for v, o in zip(e["at"], block["at"])), _spin(e["at"], e["axis"], e["angle"])
+        lay(e["name"], e["block"], [(placed(s, *way), block["materials"].get(n)) for n, s in block["parts"].items()])
     elif op == "explode":
         for n in of:
             del groups[n]
@@ -408,14 +408,45 @@ def _common(a, other):
     return a & other
 
 
+def root_of(shape):
+    """場所だけを変えた物なら、その元の形。計測や三角形を使い回すときの目印にする。"""
+    root = getattr(shape, "rocky_root", None)
+    return root if root is not None and shape.wrapped.IsPartner(root.wrapped) else shape  # 加工した後の物に、古い印が残っていても使わない
+
+
+def placed(shape, *locations):
+    """場所だけを、順に変えた写し。形の中身は元と共有するので、大きな部品でも一瞬で済む。"""
+    import build123d as b
+    wrapped = shape.wrapped
+    for location in locations:
+        wrapped = wrapped.Moved(location)
+    made = b.Compound.cast(wrapped)
+    made.rocky_root = root_of(shape)
+    return made
+
+
+def _shift(by):
+    import build123d as b
+    return b.Location(tuple(by)).wrapped
+
+
+def _spin(at, axis, angle):
+    import build123d as b
+    from OCP.gp import gp_Trsf
+    from OCP.TopLoc import TopLoc_Location
+    turn = gp_Trsf()
+    turn.SetRotation(b.Axis(tuple(at), AXES[axis]).wrapped, math.radians(angle))
+    return TopLoc_Location(turn)
+
+
 def _moved(shape, e, times=1):
     import build123d as b
     op = e["op"]
     if op in ("move", "copy"):
-        return b.Pos(*(v * times for v in e["by"])) * shape
-    at, axis = e["at"], AXES[e["axis"]] if "axis" in e else None
+        return placed(shape, _shift(v * times for v in e["by"]))
     if op in ("rotate", "polar"):
-        return shape.rotate(b.Axis(tuple(at), axis), e["angle"] * times)
+        return placed(shape, _spin(e["at"], e["axis"], e["angle"] * times))
+    at, axis = e["at"], AXES[e["axis"]] if "axis" in e else None
     if op == "mirror":
         return _tidy(b.mirror(shape, b.Plane(tuple(at), z_dir=axis)))
     return _tidy(b.scale(shape, e["by"], about=tuple(at)))  # about を省くと、形の置き場所が基点になる

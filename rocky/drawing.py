@@ -10,7 +10,7 @@ import re
 import threading
 from collections import OrderedDict
 
-from .code_build import CodeError, EditSession, run_code
+from .code_build import CodeError, CodeSession, EditSession
 from .solid import check_edits
 
 KEEP_FILES = 800   # 覚えておく .glb の数（元に戻す操作で、また要る）
@@ -34,7 +34,8 @@ class Drawings:
     def __init__(self, sandbox):
         self._sandbox = sandbox         # 呼ぶと Sandbox を返す（AI 欄と同じ物を使う）
         self._lock = threading.Lock()   # 編集は 1 件ずつ。待っている間に新しい版が来ても、順に済ませる
-        self._open = OrderedDict()      # コード → (寸法, EditSession)
+        self._open = OrderedDict()      # コード → (寸法, 使った寸法, EditSession)
+        self._coder = None              # (コード, CodeSession)。寸法を変えるときに使う。最後に開いた設計の分だけ
         self._files = OrderedDict()     # sha → .glb
 
     def build(self, code, params, material, edits):
@@ -47,9 +48,12 @@ class Drawings:
             except Exception:
                 self._drop(code)
                 raise
+            marks = {}  # 同じ .glb を並べた図面で、印を何度も計算しない
             for p in [*made["parts"], *(s for b in made["blocks"].values() for s in b["shapes"])]:
                 glb = p.pop("glb")
-                p["sha"] = hashlib.sha256(glb).hexdigest()
+                if id(glb) not in marks:
+                    marks[id(glb)] = hashlib.sha256(glb).hexdigest()
+                p["sha"] = marks[id(glb)]
                 self._files[p["sha"]] = glb
                 self._files.move_to_end(p["sha"])
             while len(self._files) > KEEP_FILES:
@@ -70,21 +74,40 @@ class Drawings:
 
     def _session(self, code, params, material):
         key = json.dumps([params, material], sort_keys=True)
+        session = None
         if code in self._open:
             old, used, session = self._open[code]
-            if old == key and session.running():
-                self._open.move_to_end(code)
+            self._open.move_to_end(code)
+            if not session.running():
+                self._drop(code)
+                session = None
+            elif old == key:
                 return session, used
-            self._drop(code)
         sandbox = self._sandbox()
         made, shapes = {"parts": [], "materials": [], "params": {}, "blocks": {}, "groups": {}}, []
         if code:
-            made, shapes, _ = run_code(sandbox, code, params, material, 120)
-        session = EditSession(sandbox, made["parts"], dict(zip(made["parts"], made["materials"])), shapes, made["blocks"], made["groups"])
+            made, shapes = self._run(sandbox, code, params, material)
+        given = made["parts"], dict(zip(made["parts"], made["materials"])), shapes, made["blocks"], made["groups"]
+        if session:  # 寸法だけが変わった。同じプロセスに渡し直すと、変わらない部品を測り直さずに済む
+            try:
+                session.load(*given)
+            except Exception:
+                self._drop(code)
+                raise
+        else:
+            session = EditSession(sandbox, *given)
         self._open[code] = key, made["params"], session
         while len(self._open) > SESSIONS:
             self._drop(next(iter(self._open)))
         return session, made["params"]
+
+    def _run(self, sandbox, code, params, material):
+        if self._coder and (self._coder[0] != code or not self._coder[1].running()):
+            self._coder[1].close()
+            self._coder = None
+        if not self._coder:
+            self._coder = code, CodeSession(sandbox, code)
+        return self._coder[1].run(params or {}, material)
 
     def _drop(self, code):
         if code in self._open:
@@ -94,3 +117,6 @@ class Drawings:
         with self._lock:
             for code in list(self._open):
                 self._drop(code)
+            if self._coder:
+                self._coder[1].close()
+                self._coder = None

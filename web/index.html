@@ -135,6 +135,7 @@
     </div>
     <div id="stage">
       <canvas id="view" tabindex="0" aria-label="部品の 3D 表示"></canvas>
+      <div id="working" role="status" hidden><div class="spin"></div><span id="workingText"></span></div>
       <div id="loading" hidden><div class="spin"></div><span id="loadingText"></span></div>
       <div id="viewBars">
         <div id="gizmoBar">
@@ -145,9 +146,25 @@
           <button data-view="right" title="右から">右</button>
           <button data-view="top" title="上から">上</button>
           <span class="gzSep"></span>
+          <button data-lens="perspective" class="on" title="透視投影。遠い物ほど小さく、目で見たように見える">透視</button>
+          <button data-lens="ortho" title="平行投影。遠くても同じ大きさで、図面のように見える">平行</button>
+          <span class="gzSep"></span>
           <button id="edges" class="on" title="輪郭線の表示 / 非表示">◫</button>
-          <button id="section" title="断面の表示 / 非表示">◪</button>
-          <input id="cut" type="range" min="0" max="1" step="0.005" value="0.5" title="断面の位置" aria-label="断面の位置" hidden>
+          <button id="xray" title="全部を半透明にして、中を見る（1 つだけなら、インスペクターの部品の ●）">半透明</button>
+          <input id="clear" type="range" min="0.05" max="0.8" step="0.01" title="透け具合（左ほど透ける）" aria-label="透け具合" hidden>
+          <button id="section" title="好きな位置で切って、切り口を見る">断面</button>
+        </div>
+        <div id="cutBar" role="group" aria-label="断面" hidden>
+          <button data-axis="x" title="左右に動かして切る（X に垂直な面）">X</button>
+          <button data-axis="y" title="前後に動かして切る（Y に垂直な面）">Y</button>
+          <button data-axis="z" title="上下に動かして切る（Z に垂直な面）">Z</button>
+          <button id="cutPlay" title="端から端まで、自動で動かす">▶</button>
+          <input id="cut" type="range" title="切る位置（3D の上で Shift+ホイールでも動く）" aria-label="切る位置">
+          <input id="cutAt" class="num" type="number" step="any" aria-label="切る位置 (mm)"><span class="unit">mm</span>
+          <span class="gzSep"></span>
+          <button id="cutOnly" title="切り口だけを見せる（MRI の画像のように）。「半透明」も入れると、全体が薄く重なる">切り口だけ</button>
+          <button id="cutFace" title="切り口を真正面から、平行投影で見る">正面から</button>
+          <button id="cutFlip" title="残す側を入れ替える">⇄</button>
         </div>
       </div>
       <div id="viewError" hidden role="alert"></div>

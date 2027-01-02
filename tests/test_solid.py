@@ -9,7 +9,7 @@ from test_chat import settings  # noqa: F401
 from test_design import CODE, PLAN, REQUEST, as_code, as_json
 from test_rocky import call, core  # noqa: F401
 
-from rocky.code_build import build_code
+from rocky.code_build import CodeError, CodeSession, build_code, run_code
 from rocky.drawing import Drawings, compose
 from rocky.solid import SPEC, EditError, check_edits
 
@@ -154,11 +154,74 @@ def test_untouched_parts_are_reused_and_it_is_quick(drawings):
     started = time.monotonic()
     second = draw(drawings, BOX, PIN, {"op": "move", "of": ["c"], "by": [1, 0, 0]})
     assert time.monotonic() - started < 1
-    assert second["a"]["sha"] == first["a"]["sha"] and second["c"]["sha"] != first["c"]["sha"]
-    assert draw(drawings, BOX, PIN)["c"]["sha"] == first["c"]["sha"]                # 元に戻す
+    assert second["a"] == first["a"] and second["c"]["sha"] == first["c"]["sha"]      # 動かしただけなら、形は送り直さない
+    assert first["c"]["matrix"] is None and second["c"]["matrix"] == pytest.approx([1, 0, 0, 0.001, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
+    assert draw(drawings, BOX, PIN)["c"] == first["c"]                                # 元に戻す
     doc, at = points(drawings.file(first["a"]["sha"]))
     assert doc["accessors"][0]["count"] == len(at) and max(p[1] for p in at) == pytest.approx(0.02)
     assert drawings.clashes("", {}, "steel", [BOX, PIN])[0][:3] == ("a", "c", pytest.approx(PI * 500))
+
+
+def test_turned_parts_are_measured_where_they_are(drawings):
+    """形を使い回しても、外形・重心・置き場所は、動かした後の物になる。"""
+    turn = {"op": "rotate", "of": ["a"], "at": [0, 0, 0], "axis": "z", "angle": 30}
+    a = draw(drawings, BOX, turn, {"op": "move", "of": ["a"], "by": [0, 0, 5]})["a"]
+    c, s = math.cos(math.radians(30)), 0.5
+    assert span(a) == pytest.approx([-30 * s, 0, 5, 40 * c, 40 * s + 30 * c, 25], abs=2e-3)
+    assert a["center"] == pytest.approx([20 * c - 15 * s, 20 * s + 15 * c, 15]) and a["volume"] == pytest.approx(24000)
+    m, (_, at) = a["matrix"], points(drawings.file(a["sha"]))
+    there = [[sum(m[r * 4 + k] * p[k] for k in range(3)) + m[r * 4 + 3] for r in range(3)] for p in at]  # 画面の座標（m、Y が上）
+    assert [f(p[k] for p in there) for k, f in ((0, min), (0, max), (1, min), (1, max), (2, min), (2, max))] == pytest.approx(
+        [-0.015, 0.04 * c, 0.005, 0.025, -(0.04 * s + 0.03 * c), 0], abs=1e-5)
+    cut = draw(drawings, BOX, turn, {**PIN, "at": [0, 0, 0], "r": 2}, CUT)["a"]                        # 動かした後に削った物は、別の形
+    assert cut["sha"] != a["sha"] and cut["matrix"] is None and cut["volume"] < 24000
+
+
+UNITS = """
+PARAMS = {"w": 10, "h": 20, "t": 5}
+calls = []
+def unit_a(p):
+    calls.append("a")
+    return Box(p["w"], 10, 10)
+def unit_b(p):
+    calls.append("b")
+    return Box(p["h"], 10, 10)
+def unit_c(p):
+    calls.append("c")
+    p["t"] = p["t"] + 1
+    return Box(5, 5, p["t"])
+def unit_d(p):
+    calls.append("d")
+    return Box(3, 3, 3)
+def build(p):
+    if p["w"] > 90:
+        raise ValueError("広すぎます")
+    a, b, c, d = unit_a(p), unit_b(p), unit_c(p), unit_d(p)
+    d.move(Location((p["t"], 0, 0)))
+    n = Box(len(calls), 1, 1)
+    return {"parts": {"a": a, "b": Pos(0, 50, 0) * b, "c": Pos(0, 100, 0) * c, "d": Pos(0, 150, 0) * d, "n": Pos(0, 200, 0) * n}}
+"""
+
+
+def test_changing_a_size_only_makes_what_reads_it(sandbox, drawings):
+    """寸法を変えると、その寸法を読む部品だけを作り直す。結果は、初めから作った物と同じ。"""
+    coder = CodeSession(sandbox, UNITS)
+    try:
+        first = coder.run({}, "steel")[1]
+        again = coder.run({"w": 12}, "steel")[1]
+        fresh = run_code(sandbox, UNITS, {"w": 12})[1]
+        assert again[:4] == fresh[:4] and again[1:4] == first[1:4] and again[0] != first[0]
+        with pytest.raises(CodeError, match="広すぎます"):
+            coder.run({"w": 99}, "steel")
+        assert coder.running() and coder.run({}, "steel")[1][:4] == first[:4]                         # 失敗しても続けられる
+    finally:
+        coder.close()
+    made = [{p["name"]: p for p in drawings.build(UNITS, {"w": w}, "steel", [])["parts"]} for w in (10, 12)]
+    assert made[0]["b"] == made[1]["b"] and [m["a"]["size"][0] for m in made] == pytest.approx([10, 12])
+    assert made[1]["n"]["size"][0] == pytest.approx(4 + 3)                                            # 2 度目は a・c・d だけ（c は寸法を書き換え、d はその場で動かされる）
+    with pytest.raises(CodeError, match="広すぎます"):
+        drawings.build(UNITS, {"w": 99}, "steel", [])
+    assert drawings.build(UNITS, {"w": 12}, "steel", [BOX | {"name": "z"}])["failed"] is None
 
 
 def test_one_code_makes_the_same_shape(sandbox):

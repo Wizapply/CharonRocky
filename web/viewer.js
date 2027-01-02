@@ -7,6 +7,7 @@ const V = (...v) => new THREE.Vector3(...v);
 export const toWorld = (p) => V(p[0] / 1000, p[2] / 1000, -p[1] / 1000);
 export const toCad = (v) => [v.x * 1000, -v.z * 1000, v.y * 1000];
 const CAD = new THREE.Matrix4().set(0.001, 0, 0, 0, 0, 0, 0.001, 0, 0, -0.001, 0, 0, 0, 0, 0, 1);
+const UNCAD = CAD.clone().invert();
 const BLANK = new THREE.Box3(V(-0.06, 0, -0.06), V(0.06, 0.06, 0.06));  // 何もない図面で見る範囲
 const known = new WeakMap();  // .glb → 読み終えた形。同じ部品を何度も読まない
 
@@ -17,6 +18,39 @@ function parse(buffer) {
     known.set(buffer, { geometry, pbr, edges: new THREE.EdgesGeometry(geometry, 25) });
   }
   return known.get(buffer);
+}
+
+// 部品の形 { geometry, pbr, edges }。item は { buffer: .glb } か { shape: 画面で作った仮の形 }。pbr があれば、材質はそちら
+const shapeOf = (item) => { const s = item.shape || parse(item.buffer); return item.pbr ? { ...s, pbr: item.pbr } : s; };
+
+// ---- 返事を待たずに見せる形（guess.js）のための計算 -------------------------------------
+export const worldMatrix = (m) => CAD.clone().multiply(m).multiply(UNCAD);  // 図面の座標の動きを、画面の座標の動きにする
+
+export function madeShape(e) {  // 命令（BOX など）の仮の形
+  const geometry = solidGeometry(e);
+  if (!geometry) return null;
+  geometry.applyMatrix4(CAD);
+  if (!geometry.index) geometry.setIndex([...Array(geometry.attributes.position.count).keys()]);
+  geometry.computeBoundingBox();
+  return { geometry, edges: new THREE.EdgesGeometry(geometry, 25) };
+}
+
+export function volumeOf(item) {  // 三角形から求めた体積 (mm³)
+  const { geometry } = item.geometry ? item : shapeOf(item), at = geometry.attributes.position, index = geometry.index.array, a = V(), b = V(), c = V();
+  let sum = 0;
+  for (let i = 0; i < index.length; i += 3) sum += a.fromBufferAttribute(at, index[i]).dot(b.fromBufferAttribute(at, index[i + 1]).cross(c.fromBufferAttribute(at, index[i + 2])));
+  return Math.abs(sum / 6 * (item.matrix?.determinant() ?? 1)) * 1e9;
+}
+
+export function span(item) {  // 図面の座標での外形 { min, size }
+  const { geometry } = shapeOf(item), m = item.matrix, box = new THREE.Box3();
+  const square = !m || [0, 1, 2].every((c) => [0, 1, 2].filter((r) => Math.abs(m.elements[c * 4 + r]) > 1e-9).length === 1);
+  if (square) { box.copy(geometry.boundingBox); if (m) box.applyMatrix4(m); } else {  // 斜めに回した物は、角の箱では大きくなりすぎる
+    const at = geometry.attributes.position, p = V();
+    for (let i = 0; i < at.count; i++) box.expandByPoint(p.fromBufferAttribute(at, i).applyMatrix4(m));
+  }
+  const a = toCad(box.min), b = toCad(box.max);
+  return { min: [a[0], b[1], a[2]], size: [b[0] - a[0], a[1] - b[1], b[2] - a[2]] };
 }
 
 // 三角形ごとの、面の番号。頂点を共有している三角形は同じ面（.glb は面ごとに頂点が分かれている）。
@@ -78,6 +112,29 @@ function snapsOf(edges) {
   return edges.userData.snaps = found;
 }
 
+// 平面 plane で切った線（切り口の輪郭）を、out に線分で足す。
+function sliceInto(out, mesh, plane) {
+  const local = plane.clone().applyMatrix4(mesh.matrix.clone().invert()), { x, y, z } = local.normal, w = local.constant;
+  const at = mesh.geometry.attributes.position.array, index = mesh.geometry.index.array, far = new Float32Array(at.length / 3), p = V();
+  for (let i = 0; i < far.length; i++) far[i] = at[i * 3] * x + at[i * 3 + 1] * y + at[i * 3 + 2] * z + w;
+  const cross = (a, b) => {
+    const t = far[a] / (far[a] - far[b]);
+    p.set(...[0, 1, 2].map((k) => at[a * 3 + k] + (at[b * 3 + k] - at[a * 3 + k]) * t)).applyMatrix4(mesh.matrix);
+    out.push(p.x, p.y, p.z);
+  };
+  for (let i = 0; i < index.length; i += 3) {
+    const a = index[i], b = index[i + 1], c = index[i + 2], sa = far[a] >= 0, sb = far[b] >= 0, sc = far[c] >= 0;
+    if (sa === sb && sb === sc) continue;
+    if (sa !== sb) cross(a, b);
+    if (sb !== sc) cross(b, c);
+    if (sc !== sa) cross(c, a);
+  }
+}
+
+// 切り口を塗るための型。切った後に残る側の、裏の面を足し、表の面を引くと、0 でない所が中身になる。
+const counter = (side, op, plane) => new THREE.MeshBasicMaterial({ side, colorWrite: false, depthWrite: false, depthTest: false, clippingPlanes: [plane],
+  stencilWrite: true, stencilFunc: THREE.AlwaysStencilFunc, stencilFail: op, stencilZFail: op, stencilZPass: op });
+
 function parseGlb(buffer) {
   const head = new DataView(buffer);
   if (head.getUint32(0, true) !== 0x46546c67) throw new Error('not a glb');
@@ -99,13 +156,15 @@ function parseGlb(buffer) {
 export class Viewer {
   constructor(canvas) {
     this.canvas = canvas;
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, stencil: true });
     this.renderer.localClippingEnabled = true;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x1a1d23);
     this.camera = new THREE.PerspectiveCamera(35, 1, 0.001, 100);
     this.camera.position.set(1, 0.8, 1.2);
+    this.lenses = { perspective: this.camera, ortho: new THREE.OrthographicCamera() };
+    this.radius = 0.1;     // 見ている物の大きさ (m)
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
     this.controls.zoomToCursor = true;
@@ -120,12 +179,21 @@ export class Viewer {
       this.scene.add(light);
     }
     this.scene.environment = this.makeEnvironment();
-    this.plane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
+    this.plane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);  // 向いている側が残る
     this.group = new THREE.Group();
-    this.scene.add(this.group);
+    this.caps = new THREE.Group();    // 切り口
+    this.scene.add(this.group, this.caps);
+    this.counters = [counter(THREE.BackSide, THREE.IncrementWrapStencilOp, this.plane), counter(THREE.FrontSide, THREE.DecrementWrapStencilOp, this.plane)];
+    this.sheet = new THREE.PlaneGeometry(1, 1);
+    this.outline = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0x0d0f13 }));
+    this.outline.frustumCulled = false;
+    this.outline.renderOrder = 1e5;
+    this.scene.add(this.outline);
     this.showEdges = true;
-    this.cutting = false;
-    this.cutAt = 0.5;
+    this.xray = false;      // 全部を半透明にする
+    this.opacity = 0.22;
+    // 断面。axis は図面の軸、at はその軸の位置 (mm。null は真ん中)、flip は残す側を逆に、only は切り口だけを見せる
+    this.cut = { on: false, axis: 'y', at: { x: null, y: null, z: null }, flip: false, only: false };
     this.showGrid = true;
     this.hints = new THREE.Group();   // 選んだ面や辺
     this.ghost = new THREE.Group();   // 作る前の下見。中の座標は図面（mm、Z が上）
@@ -156,38 +224,40 @@ export class Viewer {
 
   clear() { this.show([]); }
 
-  // items は部品ごとの { name, buffer, key, matrix, tint }。tint は色の番号（無ければ並び順）。matrix は画面の座標の THREE.Matrix4（無ければ、もう揃っている）。
-  // key（中身の印）と置き場所が前と同じ部品は、作り直さない。
+  // items は部品ごとの { name, buffer か shape, key, matrix, tint, span }。tint は色の番号（無ければ並び順）。matrix は画面の座標の THREE.Matrix4（無ければ、もう揃っている）。
+  // span は図面の座標での外形。key（中身の印）が前と同じ部品は作り直さず、置き場所だけを変える。
   show(items, keepView) {
     const before = this.parts;
     this.parts = new Map();
     this.box = items.length ? new THREE.Box3() : null;
     items.forEach((item, i) => {
-      const mark = item.key + (item.matrix ? item.matrix.elements.join() : '');
       let p = before.get(item.name);
-      if (p && item.key && p.mark === mark) before.delete(item.name);
+      if (p && item.key && p.key === item.key) before.delete(item.name);
       else {
-        const { geometry, pbr, edges } = parse(item.buffer);
+        const { geometry, pbr, edges } = shapeOf(item);
         const material = new THREE.MeshStandardMaterial({
           metalness: pbr.metallicFactor, roughness: pbr.roughnessFactor, side: THREE.DoubleSide,
           polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
-        p = { name: item.name, mark, pbr, state: p?.state || 0, mesh: new THREE.Mesh(geometry, material), lines: new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0x0d0f13 })) };
+        p = { name: item.name, key: item.key, pbr, state: p?.state || 0, mesh: new THREE.Mesh(geometry, material), lines: new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0x0d0f13 })) };
         for (const o of [p.mesh, p.lines]) {
           o.matrixAutoUpdate = false;
-          if (item.matrix) o.matrix.copy(item.matrix);
-          o.updateMatrixWorld(true);
           this.group.add(o);
         }
         p.mesh.userData.part = p;
       }
+      const at = item.matrix || new THREE.Matrix4();
+      if (!p.box || !p.mesh.matrix.equals(at)) for (const o of [p.mesh, p.lines, ...(p.caps || []).slice(0, 2)]) { o.matrix.copy(at); o.updateMatrixWorld(true); }
+      p.box = item.span ? new THREE.Box3().setFromPoints([toWorld(item.span.min), toWorld(item.span.min.map((v, k) => v + item.span.size[k]))]) : p.mesh.geometry.boundingBox.clone().applyMatrix4(at);
       p.mesh.material.color.setRGB(...p.pbr.baseColorFactor.slice(0, 3));  // glTF の値は線形
       const tint = item.tint ?? i;
       if (tint) p.mesh.material.color.lerp(new THREE.Color().setHSL(tint * 0.382 % 1, 0.6, 0.5), items.length > 6 ? 0.25 : 0.45);  // 材質が同じ部品どうしを見分ける
       this.parts.set(item.name, p);
-      this.box.union(p.mesh.geometry.boundingBox.clone().applyMatrix4(p.mesh.matrix));
+      this.box.union(p.box);
     });
+    const used = new Set([...this.parts.values()].flatMap((p) => [p.mesh.geometry, p.lines.geometry]));
     for (const p of before.values()) {
-      for (const o of [p.mesh, p.lines]) { this.group.remove(o); o.geometry.dispose(); o.material.dispose(); }  // 形は、また使えば送り直される
+      for (const o of [p.mesh, p.lines]) { this.group.remove(o); if (!used.has(o.geometry)) o.geometry.dispose(); o.material.dispose(); }  // 形は、また使えば送り直される
+      if (p.caps) { this.caps.remove(...p.caps); p.caps[2].material.dispose(); }
     }
     this.makeGrid();
     this.apply();
@@ -214,24 +284,96 @@ export class Viewer {
 
   apply() {
     if (!this.grid) return;
-    this.grid.visible = this.showGrid;
-    // 手前（+Z）を切り取る。
-    const box = this.box || BLANK;
-    this.plane.constant = box.min.z + (box.max.z - box.min.z) * this.cutAt;
-    for (const { mesh, lines, state } of this.parts.values()) {  // state: 0 表示、1 半透明、2 非表示
-      mesh.visible = state < 2;
-      lines.visible = state < 2 && this.showEdges;
-      if (mesh.material.transparent !== (state === 1)) { mesh.material.transparent = state === 1; mesh.material.needsUpdate = true; }
-      mesh.material.opacity = state === 1 ? 0.22 : 1;
-      mesh.material.depthWrite = state !== 1;
-      mesh.material.clippingPlanes = lines.material.clippingPlanes = this.cutting ? [this.plane] : [];
+    const { on, only } = this.cut;
+    this.grid.visible = this.showGrid && !(on && only && !this.xray);  // 格子の線が、切り口の画像に重なる
+    if (on) this.setPlane();
+    for (const p of this.parts.values()) {  // state: 0 表示、1 半透明、2 非表示
+      const { mesh, lines, state } = p, clear = state === 1 || this.xray;
+      mesh.visible = state < 2 && (!on || !only || clear);  // 切り口だけのときも、半透明の物は全体を薄く見せる
+      lines.visible = mesh.visible && this.showEdges;
+      for (const [m, opacity] of [[mesh.material, this.opacity], [lines.material, Math.min(1, this.opacity * 1.6)]]) {
+        if (m.transparent !== clear) { m.transparent = clear; m.needsUpdate = true; }
+        m.opacity = clear ? opacity : 1;
+        m.depthWrite = !clear;
+        m.clippingPlanes = on && !only ? [this.plane] : [];
+      }
     }
+    this.makeCaps();
     this.draw();
+    this.onCut?.();
+  }
+
+  // ---- 断面 -----------------------------------------------------------------
+  cutRange() {  // 今の向きで動かせる範囲 (mm)
+    const box = this.box || BLANK, a = toCad(box.min), b = toCad(box.max), i = 'xyz'.indexOf(this.cut.axis);
+    return [Math.min(a[i], b[i]), Math.max(a[i], b[i])];
+  }
+
+  cutAt() {  // 切る位置 (mm)。決めていない間と、ほかの図面へ移って範囲を外れたときは、真ん中
+    const { axis, at } = this.cut, [low, high] = this.cutRange();
+    if (at[axis] !== null && (at[axis] < low || at[axis] > high)) at[axis] = null;
+    return at[axis] ?? (low + high) / 2;
+  }
+
+  setPlane() {  // 斜めから見た手前（X と Z は大きい側、Y は小さい側）を取り除く
+    const { axis, flip } = this.cut, at = this.cutAt();
+    this.plane.setFromNormalAndCoplanarPoint({ x: V(-1, 0, 0), y: V(0, 0, -1), z: V(0, -1, 0) }[axis], toWorld([0, 0, 0].map((_, i) => 'xyz'[i] === axis ? at : 0)));
+    if (flip) this.plane.negate();
+    this.plane.constant -= this.radius * 2e-5;  // 面とぴったり重なる位置だと、切り口がちらつく
+  }
+
+  setCut(change) { Object.assign(this.cut, change); this.apply(); }
+
+  // 部品ごとに、残る側の面を数えて切り口を塗る。輪郭は線で重ねる
+  makeCaps() {
+    const lines = [], { on } = this.cut, turn = new THREE.Quaternion().setFromUnitVectors(V(0, 0, 1), this.plane.normal), size = this.radius * 4;
+    let order = 1;
+    for (const p of this.parts.values()) {
+      const show = on && p.state < 2 && p.box.intersectsPlane(this.plane);
+      if (show && !p.caps) {
+        const [back, front] = this.counters.map((m) => new THREE.Mesh(p.mesh.geometry, m));
+        const cap = new THREE.Mesh(this.sheet, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+          stencilWrite: true, stencilRef: 0, stencilFunc: THREE.NotEqualStencilFunc, stencilFail: THREE.ZeroStencilOp, stencilZFail: THREE.ZeroStencilOp, stencilZPass: THREE.ZeroStencilOp }));
+        cap.onAfterRender = (renderer) => renderer.clearStencil();
+        p.caps = [back, front, cap];
+        for (const o of p.caps) { o.matrixAutoUpdate = false; o.frustumCulled = false; }
+        for (const o of [back, front]) { o.matrix.copy(p.mesh.matrix); o.updateMatrixWorld(true); }
+        this.caps.add(...p.caps);
+      }
+      for (const o of p.caps || []) o.visible = show;
+      if (!show) continue;
+      const [back, front, cap] = p.caps;
+      back.renderOrder = front.renderOrder = order++;
+      cap.renderOrder = order++;
+      cap.matrix.compose(this.plane.projectPoint((this.box || BLANK).getCenter(V()), V()), turn, V(size, size, 1));
+      cap.updateMatrixWorld(true);
+      this.tintCap(p);
+      sliceInto(lines, p.mesh, this.plane);
+    }
+    this.outline.visible = on;
+    this.outline.geometry.dispose();
+    this.outline.geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(lines, 3));
+  }
+
+  tintCap(p) { if (p.caps) p.caps[2].material.color.copy(p.mesh.material.color).lerp(new THREE.Color(0x3f8fe8), p.picked ? 0.7 : 0); }
+
+  gone(point) { return this.cut.on && !this.cut.only && this.plane.distanceToPoint(point) < 0; }  // 切り取って見えない所
+
+  hitCap() {  // 視線が切り口に当たるか。当たった点より先で、面を奇数回抜ける部品の中にいる
+    const { ray } = this.ray, { on, only } = this.cut;
+    if (!on || !only && this.plane.distanceToPoint(ray.origin) >= 0) return null;
+    const at = ray.intersectPlane(this.plane, V());
+    if (!at) return null;
+    const count = new Map(), meshes = [...this.parts.values()].filter((p) => p.state < 2 && p.box.containsPoint(at)).map((p) => p.mesh);
+    for (const h of new THREE.Raycaster(at, ray.direction).intersectObjects(meshes, false)) count.set(h.object, (count.get(h.object) || 0) + 1);
+    const object = meshes.find((m) => count.get(m) % 2);
+    return object ? { object, point: at, distance: at.distanceTo(ray.origin), face: null } : null;
   }
 
   glow(names, hover) {  // 選んだ部品と、指している部品を光らせる（どちらも名前の Set）
     for (const p of this.parts.values()) {
-      const on = names.has(p.name);
+      const on = p.picked = names.has(p.name);
+      this.tintCap(p);
       p.mesh.material.emissive.setHex(on ? 0x1c5fae : hover.has(p.name) ? 0x26384f : 0);
       p.lines.material.color.setHex(on ? 0x8cc4ff : 0x0d0f13);
     }
@@ -252,16 +394,17 @@ export class Viewer {
 
   hit(x, y) {
     this.aim(x, y);
+    const cap = this.hitCap();
+    if (cap || this.cut.on && this.cut.only && !this.xray) return cap;
     const meshes = [...this.parts.values()].filter((p) => p.state < 2).map((p) => p.mesh);
-    const solid = (h) => h.object.userData.part.state === 0 && !(this.cutting && h.point.z > this.plane.constant);
-    const found = this.ray.intersectObjects(meshes, false).filter((h) => !(this.cutting && h.point.z > this.plane.constant));
-    return found.find(solid) || found[0] || null;
+    const found = this.ray.intersectObjects(meshes, false).filter((h) => !this.gone(h.point));
+    return found.find((h) => h.object.userData.part.state === 0) || found[0] || null;
   }
 
   // { part, point, normal, mesh }。point と normal は図面の座標
   pickFace(x, y) {
     const h = this.hit(x, y);
-    if (!h) return null;
+    if (!h?.face) return null;  // 切り口は、部品の面ではない
     const part = h.object.userData.part, normal = h.face.normal.clone().transformDirection(part.mesh.matrix);
     if (normal.dot(this.ray.ray.direction) > 0) normal.negate();
     const faces = facesOf(part.mesh.geometry), all = part.mesh.geometry.index.array, index = [];
@@ -284,7 +427,8 @@ export class Viewer {
   // { part, point, points }。point は辺の上の点（図面の座標）
   pickEdge(x, y) {
     let best = null;
-    for (const [part, depth] of this.near(x, y)) {
+    const near = this.near(x, y), { origin, direction } = this.aim(x, y), flat = this.camera.isOrthographicCamera;
+    for (const [part, depth] of near) {
       const m = part.lines.matrix;
       for (const chain of chainsOf(part.lines.geometry)) {
         let a = null, from = null;
@@ -294,8 +438,9 @@ export class Viewer {
             const dx = b[0] - a[0], dy = b[1] - a[1], t = Math.min(0.9, Math.max(0.1, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1)));
             const far = Math.hypot(a[0] + dx * t - x, a[1] + dy * t - y);
             if (far < 12) {
-              const point = from.clone().lerp(to, t);
-              const score = far + (this.camera.position.distanceTo(point) > depth * 1.004 ? 8 : 0);  // 裏側の辺は後回し
+              const point = from.clone().lerp(to, t), deep = flat ? point.clone().sub(origin).dot(direction) : origin.distanceTo(point);
+              if (this.gone(point)) { a = b; from = to; continue; }
+              const score = far + (deep > depth + this.radius * 0.014 ? 8 : 0);  // 裏側の辺は後回し
               if (!best || score < best.score) best = { score, part: part.name, point: toCad(point), points: chain.points.map((q) => q.clone().applyMatrix4(m)) };
             }
           }
@@ -313,7 +458,7 @@ export class Viewer {
     for (const part of this.near(x, y).keys()) {
       for (const s of snapsOf(part.lines.geometry)) {
         const at = s.at.clone().applyMatrix4(part.lines.matrix), [sx, sy] = this.screen(at), far = Math.hypot(sx - x, sy - y);
-        if (far < 11 && (!best || far < best.far)) best = { far, kind: s.kind, point: toCad(at), x: sx, y: sy };
+        if (far < 11 && !this.gone(at) && (!best || far < best.far)) best = { far, kind: s.kind, point: toCad(at), x: sx, y: sy };
       }
     }
     return best;
@@ -323,7 +468,7 @@ export class Viewer {
   onPlane(x, y, point, axis) {
     const n = { x: V(1, 0, 0), y: V(0, 0, -1), z: V(0, 1, 0) }[axis];
     const at = this.aim(x, y).intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(n, toWorld(point)), V());
-    return at && at.distanceTo(this.camera.position) < 200 ? toCad(at) : null;
+    return at && at.distanceTo(this.controls.target) < 200 ? toCad(at) : null;
   }
 
   // 図面の point から direction へ伸びる線の上で、視線に最も近い所までの距離 (mm)
@@ -334,7 +479,7 @@ export class Viewer {
   }
 
   // 1 画素が、point のあたりで何 mm か
-  scaleAt(point) { return toWorld(point).distanceTo(this.camera.position) * 2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) / this.canvas.clientHeight * 1000; }
+  scaleAt(point) { return this.camera.isOrthographicCamera ? 2 * this.camera.top / this.camera.zoom / this.canvas.clientHeight * 1000 : toWorld(point).distanceTo(this.camera.position) * 2 * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) / this.canvas.clientHeight * 1000; }
 
   // ---- 下見 -----------------------------------------------------------------
   empty(group) {
@@ -358,7 +503,7 @@ export class Viewer {
     this.draw();
   }
 
-  // shapes: { line: [点], closed } か { solid: 命令 } か { part: 名前, matrix: 図面の座標の Matrix4 } か { face, by } か { buffer: .glb, matrix }
+  // shapes: { line: [点], closed } か { solid: 命令 } か { part: 名前, matrix: 図面の座標の Matrix4 } か { face, by } か { item: 部品の形（show と同じ）, matrix }
   preview(shapes) {
     this.empty(this.ghost);
     const fill = () => new THREE.MeshBasicMaterial({ color: 0x5aa9ff, transparent: true, opacity: 0.3, depthWrite: false, side: THREE.DoubleSide });
@@ -369,12 +514,13 @@ export class Viewer {
         const g = solidGeometry(s.solid);
         if (g) this.ghost.add(new THREE.Mesh(g, fill()), new THREE.LineSegments(new THREE.EdgesGeometry(g, 25), wire()));
       }
-      const p = s.part && this.parts.get(s.part), g = s.buffer && parse(s.buffer);
+      const p = s.part && this.parts.get(s.part), g = s.item && shapeOf(s.item);
       if (p || s.face || g) {
-        const box = new THREE.Group(), back = new THREE.Matrix4().copy(CAD).invert();
+        const box = new THREE.Group();
         box.matrixAutoUpdate = false;
-        box.matrix.copy(s.matrix || new THREE.Matrix4().makeTranslation(...s.by)).multiply(back);
-        if (!g) box.matrix.multiply(p ? p.mesh.matrix : s.face.matrix);
+        box.matrix.copy(s.matrix || new THREE.Matrix4().makeTranslation(...s.by)).multiply(UNCAD);
+        const at = g ? s.item.matrix : p ? p.mesh.matrix : s.face.matrix;
+        if (at) box.matrix.multiply(at);
         const objects = g ? [new THREE.Mesh(g.geometry, fill()), new THREE.LineSegments(g.edges, wire())] : p ? [new THREE.Mesh(p.mesh.geometry, fill()), new THREE.LineSegments(p.lines.geometry, wire())] : [new THREE.Mesh(s.face.geometry, fill())];
         for (const o of objects) o.userData.shared = true;
         box.add(...objects);
@@ -390,6 +536,36 @@ export class Viewer {
     this.frame(new THREE.Vector3(...dir));
   }
 
+  lookAtCut() {  // 切り口を、真正面から平行投影で見る
+    const d = this.plane.normal.clone().negate();
+    if (Math.abs(d.y) > 0.9) d.z = 0.0001;  // 真上・真下からは、向きが決まらない
+    this.setOrtho(true);
+    this.frame(d);
+  }
+
+  // 透視投影と平行投影を切り替える。見ている向きと大きさは変えない
+  setOrtho(on) {
+    const { perspective, ortho } = this.lenses, from = this.camera, { target } = this.controls;
+    if (on === (from === ortho)) return;
+    const way = from.position.clone().sub(target), tan = Math.tan(THREE.MathUtils.degToRad(perspective.fov / 2));
+    this.camera = this.controls.object = on ? ortho : perspective;
+    if (on) { ortho.top = way.length() * tan; ortho.zoom = 1; }
+    this.camera.position.copy(target).addScaledVector(way.normalize(), on ? this.radius * 50 : ortho.top / ortho.zoom / tan);
+    this.limits();
+    this.resize();
+    this.controls.update();
+    this.draw();
+  }
+
+  limits() {  // 近づける・離れる限り。平行投影では、距離ではなく倍率で決まる
+    const r = this.radius, { ortho } = this.lenses, flat = this.camera === ortho;
+    for (const c of Object.values(this.lenses)) { c.near = r / 100; c.far = r * 400; }
+    this.controls.minDistance = flat ? 0 : r * 0.1;
+    this.controls.maxDistance = flat ? Infinity : r * 60;
+    this.controls.minZoom = ortho.top / (r * 20);
+    this.controls.maxZoom = ortho.top / (r * 0.01);
+  }
+
   fit() { this.frame(this.camera.position.clone().sub(this.controls.target)); }
 
   frame(direction) {
@@ -397,16 +573,16 @@ export class Viewer {
     const box = this.box || BLANK;
     const center = this.box ? box.getCenter(V()) : V();
     const radius = Math.max(box.getSize(V()).length() / 2, 1e-4);
-    const half = THREE.MathUtils.degToRad(this.camera.fov / 2);
-    const narrow = Math.min(half, Math.atan(Math.tan(half) * this.camera.aspect));
-    const distance = radius / Math.sin(narrow) * 1.08;
-    this.camera.near = radius / 100;
-    this.camera.far = radius * 400;
-    this.camera.updateProjectionMatrix();
+    const { perspective, ortho } = this.lenses, flat = this.camera === ortho;
+    const half = THREE.MathUtils.degToRad(perspective.fov / 2), aspect = this.canvas.clientWidth / this.canvas.clientHeight || 1;
+    const narrow = Math.min(half, Math.atan(Math.tan(half) * aspect));
+    this.radius = radius;
+    ortho.top = radius * 1.08 / Math.min(1, aspect);
+    ortho.zoom = 1;
     this.controls.target.copy(center);
-    this.camera.position.copy(center).addScaledVector(direction.normalize(), distance);
-    this.controls.minDistance = radius * 0.1;
-    this.controls.maxDistance = radius * 60;
+    this.camera.position.copy(center).addScaledVector(direction.normalize(), flat ? radius * 50 : radius / Math.sin(narrow) * 1.08);
+    this.limits();
+    this.resize();
     this.controls.update();
     this.draw();
   }
@@ -416,8 +592,12 @@ export class Viewer {
     if (!w || !h) return;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(w, h, false);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+    const { perspective, ortho } = this.lenses;
+    perspective.aspect = w / h;
+    ortho.bottom = -ortho.top;
+    ortho.right = ortho.top * w / h;
+    ortho.left = -ortho.right;
+    for (const c of Object.values(this.lenses)) c.updateProjectionMatrix();
     this.draw();
   }
 
@@ -446,9 +626,9 @@ function solidGeometry(e) {
   return null;
 }
 
-// 一覧に出す小さな絵（data URL）。buffers はブロックの中の部品の .glb
+// 一覧に出す小さな絵（data URL）。items はブロックの中の部品（Viewer.show と同じ書き方）
 let studio = null;
-export function thumbnail(buffers) {
+export function thumbnail(items) {
   if (!studio) {
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true }), scene = new THREE.Scene(), light = new THREE.DirectionalLight(0xffffff, 2.4);
     renderer.setSize(128, 96);
@@ -457,12 +637,12 @@ export function thumbnail(buffers) {
     studio = { renderer, scene, camera: new THREE.PerspectiveCamera(30, 4 / 3, 0.001, 1000) };
   }
   const { renderer, scene, camera } = studio, group = new THREE.Group(), box = new THREE.Box3();
-  buffers.forEach((buffer, i) => {
-    const { geometry, pbr, edges } = parse(buffer), material = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+  items.forEach((item, i) => {
+    const { geometry, pbr, edges } = shapeOf(item), at = item.matrix || new THREE.Matrix4(), material = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
     material.color.setRGB(...pbr.baseColorFactor.slice(0, 3));
     if (i) material.color.lerp(new THREE.Color().setHSL(i * 0.382 % 1, 0.6, 0.5), 0.35);
-    group.add(new THREE.Mesh(geometry, material), new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0x0d0f13 })));
-    box.union(geometry.boundingBox);
+    for (const o of [new THREE.Mesh(geometry, material), new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: 0x0d0f13 }))]) { o.applyMatrix4(at); group.add(o); }
+    box.union(geometry.boundingBox.clone().applyMatrix4(at));
   });
   const radius = Math.max(box.getSize(V()).length() / 2, 1e-4), center = box.getCenter(V());
   camera.position.copy(center).addScaledVector(V(1, 0.8, 1.2).normalize(), radius / Math.sin(THREE.MathUtils.degToRad(15)) * 0.95);
