@@ -4,19 +4,24 @@
 const TAGS = { done: '完成', unfinished: '未完成', question: '質問', stopped: '作れません', cancelled: '取り消し', error: 'エラー' };
 const EXAMPLES = ['幅80、奥行50、厚さ6 mmのアルミの板。四隅から10 mmの所にφ5の穴を4個。',
   '机の端（厚さ25 mm）に挟んで使う、ヘッドホン用のフック。材質はABS。',
-  '車のエンジン。直列4気筒で、中のピストン、クランク軸、カム軸、バルブも作る。'];
+  '車のエンジン。直列4気筒で、中のピストン、クランク軸、カム軸、バルブも作る。',
+  'クランクを回すとピストンが往復する、動く模型。全長 200 mm くらい。'];
+const MARKS = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫', MAX_PHOTOS = 4;
 const num = (v) => String(+v.toFixed(3));
 
 // api: サーバーを呼ぶ / mayLeave: 保存していない下書きを捨ててよいか / solid: 今の図面を、サーバーへ渡す形で返す
 // glb(中身の印, 住所): .glb を取ってくる（同じ物は一度だけ）/ onSend: 送った / onShape: 形を出す / onSave: 保存する
-// onUpdate: 出している形の、題名や状態が変わった
-export function startChat({ $, el, api, mayLeave, solid, onSend, onShape, onSave, onUpdate, glb }) {
+// onUpdate: 出している形の、題名や状態が変わった / onPins(一覧): 指した所が変わった / askPhoto(ファイル): 写真に基準の線を引いてもらう
+export function startChat({ $, el, api, mayLeave, solid, onSend, onShape, onSave, onUpdate, onPins, askPhoto, glb }) {
   let jobs = [];
   let after = null;      // 次の依頼を、どれの続きにするか（依頼の番号か、画面の図面 { title }。null なら新しく作る）
   let shown = null;      // 3D に出している依頼
   let follow = false;    // 途中の形を出し続けるか（ほかの部品を開いたらやめる）
   let drawn = '';        // 取りに行った形（依頼の番号 + 形の番号）
   let sending = false;
+  let pins = [], pinned = '';  // 図面で指した所（viewer.pickSpot）と、それがどの図面の物か
+  let photos = [];       // 付けた写真 [{ url, mm }]
+  let sentWith = null;   // 最後に送った { pins, photos, pinned }。失敗したら戻す
   const cards = new Map();
   const find = (id) => jobs.find((j) => j.id === id);
   const running = () => jobs.find((j) => j.status === 'running');
@@ -45,6 +50,7 @@ export function startChat({ $, el, api, mayLeave, solid, onSend, onShape, onSave
         return found.slice(0, 12).map((p) => (p.title || p.name) + ' ' + num(p.value)).join('、') + (rest > 0 ? ' ほか ' + rest + ' 個' : '');
       };
       if (list('assumed')) box.append(line('AI が決めた寸法: ', list('assumed'), 'rkWarn'));
+      if (j.images) box.append(line('写真から作った形: ', '照合したのは、AI が読み取った寸法どおりにできたかだけです。写真や実物と合うかは調べていないので、大事な寸法は実物を測って直してください', 'rkWarn'));
       if (j.unchecked.length) box.append(line('確かめていない寸法: ', j.unchecked.join('、'), 'rkWarn'));
       if (j.changes.length) {
         box.append(el('b', { textContent: '変わった所' }), el('ul', {}, ...j.changes.slice(0, 12).map((c) =>
@@ -71,6 +77,28 @@ export function startChat({ $, el, api, mayLeave, solid, onSend, onShape, onSave
     return box;
   }
 
+  // ---- 依頼に付ける物（指した所、写真） ----
+  function extras() {
+    const drop = (text, title, cut, img) => el('span', { className: 'aiExtra', title }, ...(img ? [el('img', { src: img, alt: '' })] : []), text, button('✕', '外す', cut));
+    const label = (d) => d.part + (d.kind === 'part' ? '' : d.kind === 'edge' ? ' の辺' : d.hole ? ' の穴' : ' の面');
+    $('aiExtras').replaceChildren(...pins.map((p, i) => drop(MARKS[i] + ' ' + label(p.data), '図面で指した所', () => setPins(pins.filter((q) => q !== p)))),
+      ...photos.map((p, i) => drop('写真' + 'ABCD'[i] + (p.mm ? '（線 ' + num(p.mm) + ' mm）' : '（寸法入り）'), '依頼と一緒に AI へ送る写真', () => { photos = photos.filter((q) => q !== p); extras(); }, p.url)));
+    $('aiExtras').hidden = !pins.length && !photos.length;
+  }
+
+  function setPins(list) { pins = list; extras(); onPins(pins, MARKS); }
+
+  async function addPhotos(files) {
+    $('aiError').textContent = '';
+    for (const file of files) {
+      if (photos.length >= MAX_PHOTOS) { $('aiError').textContent = '写真は ' + MAX_PHOTOS + ' 枚までです'; return; }
+      try {
+        const photo = await askPhoto(file);
+        if (photo) { photos.push(photo); extras(); $('aiPrompt').focus(); }
+      } catch (e) { $('aiError').textContent = e.message; }
+    }
+  }
+
   function put(j) {  // 変わった 1 件だけを描き直す（ほかの開いた欄を閉じない）
     const chat = $('aiChat');
     const atEnd = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 40;
@@ -78,7 +106,8 @@ export function startChat({ $, el, api, mayLeave, solid, onSend, onShape, onSave
     const old = cards.get(j.id);
     if (old) old.replaceWith(next);
     else {
-      chat.append(el('div', { className: 'aiMsg user', textContent: j.text }, ...(j.editing ? [el('span', { className: 'meta', textContent: '「' + j.editing + '」を直す' })] : [])), next);
+      chat.append(el('div', { className: 'aiMsg user', textContent: j.text }, ...(j.editing ? [el('span', { className: 'meta', textContent: '「' + j.editing + '」を直す' })] : []),
+        ...(j.picks?.length ? [el('span', { className: 'meta', textContent: '📌 ' + j.picks.map((t, i) => MARKS[i] + ' ' + t).join('、') })] : []), ...(j.images ? [el('span', { className: 'meta', textContent: '📷 写真 ' + j.images + ' 枚' })] : [])), next);
     }
     cards.set(j.id, next);
     if (atEnd || !old) chat.scrollTop = chat.scrollHeight;
@@ -141,7 +170,10 @@ export function startChat({ $, el, api, mayLeave, solid, onSend, onShape, onSave
       if (shown === id) onUpdate(j);
       if (j.status !== 'running') {
         // 形が無いまま失敗したら、書いた文を戻して、そのまま送り直せるようにする
-        if (!j.parts.length && (j.status === 'error' || j.status === 'cancelled') && !$('aiPrompt').value) $('aiPrompt').value = j.text;
+        if (!j.parts.length && (j.status === 'error' || j.status === 'cancelled') && !$('aiPrompt').value) {
+          $('aiPrompt').value = sentWith?.text ?? j.text;
+          if (sentWith) { photos = sentWith.photos; if (sentWith.pinned === pinned) setPins(sentWith.pins); else extras(); }
+        }
         follow = false;
         mark();
         return;
@@ -151,13 +183,18 @@ export function startChat({ $, el, api, mayLeave, solid, onSend, onShape, onSave
   }
 
   async function send() {
-    const text = $('aiPrompt').value.trim();
-    if (!text || sending || running()) return;
+    const words = $('aiPrompt').value.trim() || (photos.length ? '写真の物を作る' : '');
+    // 写真の長さは、依頼の数として文に入れる（AI が決めた数と区別される）
+    const text = words + photos.map((p, i) => '\n写真' + 'ABCD'[i] + (p.mm ? ' の赤い線の長さは ' + num(p.mm) + ' mm。' : ' には、寸法が書いてある。')).join('');
+    if (!words || sending || running()) return;
     sending = true;
     mark();
     try {
       if (!after?.title && !await mayLeave(true)) return;
-      const j = await api('ai', after?.title ? { text, solid: solid() } : { text, after });
+      const j = await api('ai', { text, ...(after?.title ? { solid: solid() } : { after }), ...(after && pins.length ? { picks: pins.map((p) => p.data) } : {}), ...(photos.length ? { images: photos.map((p) => p.url) } : {}) });
+      sentWith = { text: words, pins, photos, pinned };
+      photos = [];
+      setPins([]);
       jobs.push(j);
       after = j.id;
       $('aiPrompt').value = '';
@@ -174,11 +211,18 @@ export function startChat({ $, el, api, mayLeave, solid, onSend, onShape, onSave
 
   $('aiGo').onclick = send;
   $('aiStop').onclick = () => { const j = running(); if (j) api('ai/' + j.id + '/stop', {}).catch((e) => { $('aiError').textContent = e.message; }); };
-  $('aiNew').onclick = () => { after = null; mark(); $('aiPrompt').focus(); };
+  $('aiNew').onclick = () => { after = null; setPins([]); mark(); $('aiPrompt').focus(); };
   $('aiPrompt').onkeydown = (e) => {
     if (e.isComposing || e.keyCode === 229) return;  // 変換を確定する Enter
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
   };
+  $('aiPhoto').onclick = () => $('aiPhotoFile').click();
+  $('aiPhotoFile').onchange = () => { const files = [...$('aiPhotoFile').files]; $('aiPhotoFile').value = ''; addPhotos(files); };
+  const images = (list) => [...list || []].filter((f) => f.type.startsWith('image/'));
+  $('aiSidebar').addEventListener('paste', (e) => { const files = images(e.clipboardData?.files); if (files.length) { e.preventDefault(); addPhotos(files); } });
+  $('aiSidebar').addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); });
+  $('aiSidebar').addEventListener('drop', (e) => { const files = images(e.dataTransfer.files); if (files.length) { e.preventDefault(); e.stopPropagation(); addPhotos(files); } });
+  extras();
   $('aiExamples').replaceChildren(...EXAMPLES.map((text) => button(text, 'この例を入力欄に入れる', () => { $('aiPrompt').value = text; $('aiPrompt').focus(); })));
 
   return {
@@ -198,6 +242,14 @@ export function startChat({ $, el, api, mayLeave, solid, onSend, onShape, onSave
     },
     adopt(next) { if (running()) return; after = next; mark(); },  // 図面を開いたか、手で直した。次の依頼でそれを直す
     fresh() { after = null; mark(); },
+    addPhotos,
+    pin(spot) {  // 図面で指した所を足す。同じ所なら外す
+      const key = (s) => JSON.stringify([s.data.kind, s.part, s.data.low, s.data.high]), at = pins.findIndex((p) => key(p) === key(spot));
+      if (at < 0 && pins.length >= MARKS.length) return -1;
+      setPins(at < 0 ? [...pins, spot] : pins.filter((_, i) => i !== at));
+      return pins.length;
+    },
+    keepPins(drawing) { if (drawing === pinned) return; pinned = drawing; if (pins.length) setPins([]); },  // 図面が変わったら、指した所は別の場所かもしれない
     async refresh(id) {  // 保存した後、カードの表示を合わせる
       const j = await api('ai/' + id);
       jobs = jobs.map((o) => o.id === id ? j : o);
@@ -208,7 +260,7 @@ export function startChat({ $, el, api, mayLeave, solid, onSend, onShape, onSave
     settings(s) {
       const host = s.url.replace(/^https?:\/\//, '').split('/')[0];
       const missing = !s.ready ? 'AI の接続先とモデルを「⚙ 設定」で入れてください' : s.key === 'none' && !s.local ? 'API キーを「⚙ 設定」で入れてください' : '';
-      $('aiConf').textContent = missing || s.model + '（' + host + '）へ、書いた文と、作る部品の寸法・コードを送ります' + (s.local ? '' : '。使った分の料金がかかります');
+      $('aiConf').textContent = missing || s.model + '（' + host + '）へ、書いた文（付けた写真も）と、作る部品の寸法・コードを送ります' + (s.local ? '' : '。使った分の料金がかかります');
       $('aiConf').classList.toggle('bad', !!missing);
     },
   };

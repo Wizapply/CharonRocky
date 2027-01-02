@@ -18,13 +18,14 @@ MAX_EDITS = 500
 MAX_PARTS = 256
 MAX_BLOCKS = 100
 MAX_LENGTH = 100_000  # mm
+IMPORTS = {}  # 取り込んだ形 {sha: 形}。隔離の中で、親から受け取った物だけが入る（code_worker.py）
 NAME = re.compile(r"^[^\W\d][\w-]{0,39}$")
 AXES = {"x": (1, 0, 0), "y": (0, 1, 0), "z": (0, 0, 1)}
 TITLES = {"box": "直方体", "cylinder": "円柱", "cone": "円錐", "sphere": "球", "torus": "輪", "wedge": "くさび", "extrude": "押し出し",
           "revolve": "回転体", "insert": "標準部品", "move": "移動", "copy": "複写", "rotate": "回転", "mirror": "鏡像", "polar": "円形状に複写",
           "scale": "拡大・縮小", "union": "和", "subtract": "差", "intersect": "交差", "fillet": "フィレット", "chamfer": "面取り",
           "press": "押し引き", "shell": "シェル", "delete": "削除", "rename": "名前の変更", "material": "材質",
-          "block": "ブロック化", "place": "ブロックの配置", "explode": "ブロックの分解"}
+          "import": "STEP の取り込み", "block": "ブロック化", "place": "ブロックの配置", "explode": "ブロックの分解"}
 WHOLE = {"move", "copy", "rotate", "mirror", "polar", "scale", "delete", "rename", "material", "block", "explode"}  # ブロックの配置をそのまま指定できる命令
 
 
@@ -69,6 +70,8 @@ _TYPES = {
     "flag": (lambda v: type(v) is bool, "true か false"),
     "material": (lambda v: isinstance(v, str) and v in catalog.MATERIALS, "材質の名前"),
     "spec": (lambda v: isinstance(v, dict), "部品の指定"),
+    "shas": (lambda v: isinstance(v, list) and all(isinstance(s, str) and re.fullmatch("[0-9a-f]{64}", s) for s in v), "取り込んだ形の印の並び"),
+    "ways": (lambda v: isinstance(v, list) and all(w is None or isinstance(w, list) and len(w) == 12 and all(map(_number, w)) for w in v), "置き場所（null か 12 個の数）の並び"),
     "box?": (lambda v: isinstance(v, list) and len(v) == 6 and all(map(_number, v)) and min(v[3:]) >= 0, "選んだときの外形（最小の角と大きさの 6 つの数）"),
 }
 SPEC = {
@@ -81,6 +84,7 @@ SPEC = {
     "extrude": {"name": "name", "points": "points", "z": "number", "h": "length"},
     "revolve": {"name": "name", "points": "points", "at": "vector", "angle": "angle"},
     "insert": {"name": "name", "spec": "spec", "at": "vector"},
+    "import": {"names": "names", "files": "shas", "ways": "ways"},
     "move": {"of": "names", "by": "vector"},
     "copy": {"of": "names", "names": "names", "by": "vector"},
     "rotate": {"of": "names", "at": "vector", "axis": "axis", "angle": "angle"},
@@ -125,6 +129,8 @@ def check_edits(edits):
                 e = {**e, "spec": catalog.normalize(e["spec"])}
             except ValueError as error:
                 raise EditError(f"{title}: {error}", i) from error
+        if e["op"] == "import" and not len(e["names"]) == len(e["files"]) == len(e["ways"]):
+            raise EditError(f"{title}: 名前と形の数が合いません", i)
         if e["op"] in ("copy", "polar") and len(e["names"]) % len(e["of"]):
             raise EditError(f"{title}: 新しい名前の数が合いません", i)
         if e["op"] == "mirror" and e["names"] is not None and len(e["names"]) != len(e["of"]):
@@ -344,6 +350,11 @@ def apply_one(made, e):
     elif op == "explode":
         for n in of:
             del groups[n]
+    elif op == "import":
+        for n, sha, way in zip(new, e["files"], e["ways"]):
+            if sha not in IMPORTS:
+                raise EditError("取り込んだ形が残っていません。STEP をもう一度取り込んでください")
+            parts[n] = placed(IMPORTS[sha], _rigid(way)) if way else IMPORTS[sha]
     elif "of" not in e:
         put(e["name"], _create(e))
         if op == "insert":
@@ -423,6 +434,15 @@ def placed(shape, *locations):
     made = b.Compound.cast(wrapped)
     made.rocky_root = root_of(shape)
     return made
+
+
+def _rigid(way):
+    """3 行 4 列を並べた 12 個の数を、置き場所に。"""
+    from OCP.gp import gp_Trsf
+    from OCP.TopLoc import TopLoc_Location
+    turn = gp_Trsf()
+    turn.SetValues(*map(float, way))
+    return TopLoc_Location(turn)
 
 
 def _shift(by):

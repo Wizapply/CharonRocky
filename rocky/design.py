@@ -16,6 +16,8 @@ from . import prompt
 from .code_build import CodeError, build_code
 from .config import ROOT
 from .llm import LLMError
+from .photo import with_images
+from .pick import picks_text
 from .sandbox import SandboxError
 
 MAX_REQUEST = 4000
@@ -198,12 +200,13 @@ def _lay(sandbox, result, edits):
 
 # ---- 往復 --------------------------------------------------------------------
 def design(llm, sandbox, request, budget=None, cancelled=lambda: False, on_step=lambda step: None, base=None,
-           asked="", on_built=lambda built: None):
+           asked="", on_built=lambda built: None, picks=(), images=()):
     """Design を返す。AI や隔離が使えなかったときも、例外ではなく status と message で知らせる。
 
     base（Base）を渡すと、その部品を依頼のとおりに直す。
     asked は、前に AI が聞いたこと（断った理由）。依頼の最後の行がその答えのときに渡す。
     on_built には、合否によらず、形ができるたびに渡す（途中の形を見せるため）。
+    picks（pick.read_picks）は、利用者が画面で指した所。images（photo.read_images）は、依頼に付けた写真やスケッチ。
     """
     budget, result, started = budget or (EDIT_BUDGET if base else Budget()), Design(), time.monotonic()
 
@@ -315,7 +318,7 @@ def design(llm, sandbox, request, budget=None, cancelled=lambda: False, on_step=
             system, user = system + prompt.EDIT_PLAN + (prompt.DRAW if base.origin else ""), f"依頼\n{request}\n\n{current(before)}"
         if asked:  # 依頼とは分ける。混ぜると、AI が書いた数まで「依頼にある数」になる
             user += f"\n\n前にあなたが返したこと（依頼の最後の行は、これへの返事）\n{scrub(asked)}"
-        opening = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        opening = [{"role": "system", "content": system + (prompt.PHOTO if images else "")}, {"role": "user", "content": with_images(user + picks_text(picks), images)}]
         tail, repeats = [], Repeats()
         while True:
             text = ask(opening + tail)
@@ -383,7 +386,7 @@ def design(llm, sandbox, request, budget=None, cancelled=lambda: False, on_step=
                 if failed is None:
                     return
                 user += f"\n\n今のコードを、計画の寸法で動かした結果\n{failed[1]}"
-        opening = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        opening = [{"role": "system", "content": system}, {"role": "user", "content": with_images(user + picks_text(picks), images)}]
         while True:
             text = ask(opening + [m for pair in tries[-KEEP:] for m in pair])
             code = block(text, "python", "py")
@@ -421,7 +424,7 @@ def design(llm, sandbox, request, budget=None, cancelled=lambda: False, on_step=
             note("text", ok=True, text="部品の多い機械なので、部品に分けて設計します（組立図ができるまで数分かかります）")
         try:
             design_assembly(llm, sandbox, request, result, None, cancelled, on_step, {**base.assembly, "edits": base.edits} if base else None, asked, on_built,
-                            draw if base and base.origin else None)
+                            draw if base and base.origin else None, picks, images)
             if base and base.edits and result.built:
                 _lay(sandbox, result, base.edits)
                 on_built(result.built)

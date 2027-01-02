@@ -4,7 +4,8 @@
 2. 部品ごとに、別々の AI の呼び出しがコードを書く（並べて進める）。作って測り、枠に収まらなければ直させる。
 3. 組み立てて、部品どうしの重なりを測る。重なっていれば、主任役に直し方を決めさせる。
 
-測るのは、形が壊れていないか、枠に収まるか、重ならないか。強度、動き、実物として働くかは見ていない。
+測るのは、形が壊れていないか、枠に収まるか、重ならないか。動く機械（motion.py）では、動かした途中の姿勢でも測る。
+強度、力、実物として働くかは見ていない。
 """
 
 import ast
@@ -18,10 +19,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
-from . import catalog, prompt
+from . import catalog, motion, prompt
 from . import plan as plans
 from .code_build import CodeError, build_code
 from .llm import LLMError
+from .photo import with_images
+from .pick import picks_text
 from .sandbox import SandboxError
 
 MAX_UNITS = 40
@@ -110,14 +113,14 @@ def read(data, request="", old=None):
           'contacts は [["部品", "部品", "重なってよい理由"]] にしてください')
     used = list(params.values()) + [len(u["place"]) for u in done]
     return {"title": title, "origin": str(origin)[:300], "params": params, "sources": sources, "labels": labels, "units": done,
-            "contacts": [c[:3] for c in contacts],
+            "contacts": [c[:3] for c in contacts], "motion": motion.read(data, params),
             "missing": [n for n, m in written.items() if not any(plans.same(v, m) for v in used)] if not old else []}
 
 
 def merge(data, change):
     """直しだけを書いた JSON を、組立図へ当てる。({新しい組立図}, {部品: 書き直しの指示})。"""
     _need(isinstance(change, dict), "直しは JSON のオブジェクトにしてください")
-    unknown = set(change) - {"title", "params", "units", "remove", "rewrite", "accept"}
+    unknown = set(change) - {"title", "params", "units", "remove", "rewrite", "accept", "motion"}
     _need(not unknown, "直しに無い項目です: " + ", ".join(sorted(map(str, unknown))))
     data = copy.deepcopy(data)
     if isinstance(change.get("title"), str) and change["title"]:
@@ -153,6 +156,8 @@ def merge(data, change):
         _need(name in left and isinstance(why, str) and why, f"rewrite の {name} がありません")
         write[name] = why
     data["contacts"] = [*data.get("contacts", []), *accept]
+    if "motion" in change:
+        data["motion"] = change["motion"]
     return data, {n: w for n, w in write.items() if n in left}
 
 
@@ -205,9 +210,7 @@ def titles(assembly):
 
 def matrix(at, rot):
     """部品の置き場所を、画面の座標（m、Y が上）の 4×4 の行列にする。x、y、z の順に、動かない軸のまわりに回す。"""
-    a, b, c = map(math.radians, rot)
-    ca, sa, cb, sb, cc, sc = math.cos(a), math.sin(a), math.cos(b), math.sin(b), math.cos(c), math.sin(c)
-    m = [[cc * cb, cc * sb * sa - sc * ca, cc * sb * ca + sc * sa], [sc * cb, sc * sb * sa + cc * ca, sc * sb * ca - cc * sa], [-sb, cb * sa, cb * ca]]
+    m = motion.spot(at, rot)
     # 画面の (X, Y, Z) = CAD の (x, z, -y)
     way, sign = (0, 2, 1), (1, 1, -1)
     rows = [[sign[i] * sign[k] * m[way[i]][way[k]] for k in range(3)] + [sign[i] * at[way[i]] / 1000] for i in range(3)]
@@ -250,6 +253,25 @@ def judge_clashes(ready, clashes):
              "got": f"{volume:.4g} mm³（{', '.join(f'{v:.4g}' for v in low)} から {' × '.join(f'{v:.3g}' for v in size)}）"}
             for a, b, volume, low, size in clashes if not _allowed(ready, a, b)]
     return rows or [{"part": "", "name": "部品どうしが重なっていない", "ok": True, "want": "なし", "got": "なし"}]
+
+
+def judge_motion(ready, built, tried, links):
+    """動かした途中の姿勢での重なりと、どこにもつながらずに動く部品。tried は測った姿勢の説明。"""
+    worst, rows = {}, []
+    still = {frozenset(c[:2]) for c in built["clashes"]}
+    for number, a, b, volume, low, size in built["sweep"]:
+        pair = frozenset((a, b))
+        if pair not in still and not _allowed(ready, a, b) and volume > worst.get(pair, (0,))[0]:
+            worst[pair] = volume, number, a, b, low, size
+    for volume, number, a, b, low, size in sorted(worst.values(), key=lambda w: -w[0])[:40]:
+        rows.append({"part": "", "name": f"動かしても {a} と {b} が重ならない", "ok": False, "want": "0 mm³",
+                     "got": f"{tried[number]} のとき {volume:.4g} mm³（{', '.join(f'{v:.4g}' for v in low)} から {' × '.join(f'{v:.3g}' for v in size)}）"})
+    if built["swept"] < len(tried):
+        rows.append({"part": "", "name": "動かした途中の重なりを測り終えた", "ok": True, "want": f"{len(tried)} 姿勢", "got": f"{built['swept']} 姿勢で時間切れ（残りは確かめていない）"})
+    elif not worst:
+        rows.append({"part": "", "name": "動かしても部品どうしが重ならない", "ok": True, "want": "なし", "got": f"{len(tried)} 姿勢でなし"})
+    return rows + [{"part": n, "name": "動く部品が、軸か滑る所でほかとつながっている", "ok": False, "want": "つながる", "got": "どの部品から見ても、1 つの軸の回転でも直動でもない。位置か傾きの式が合っていない"}
+                   for n in links["loose"]]
 
 
 def hand_clashes(assembly, built):
@@ -300,7 +322,7 @@ class _End(Exception):
 
 
 def design_assembly(llm, sandbox, request, result, budget=None, cancelled=lambda: False, on_step=lambda step: None, base=None, asked="",
-                    on_built=lambda built: None, draw=None):
+                    on_built=lambda built: None, draw=None, picks=(), images=()):
     """result（design.Design）を埋めて返す。base は直す組立 {"data": 組立図, "codes": {部品: コード}, "edits": 手で加えた命令}。
 
     draw(返事, 今の図面) は、主任役が組立図の代わりに {"edits": …} を返したときに呼ぶ（戻らない。だめなら PlanError）。
@@ -375,6 +397,9 @@ def design_assembly(llm, sandbox, request, result, budget=None, cancelled=lambda
         with lock:
             result.builds += 1
         rows = judge_unit(unit, part)
+        for d in (ready["motion"] or {"drivers": []})["drivers"]:
+            if re.search(rf"\b{d['name']}\b", code):
+                rows.append({"part": unit["name"], "name": f"動かす寸法 {d['name']} を形に使っていない", "ok": False, "want": "使わない", "got": "使っている（置き場所だけが変わる寸法）"})
         bad = [f"- {r['name']}: 期待 {r['want']}、実際 {r['got']}" for r in rows if not r["ok"]]
         return rows, part, "形はできましたが、組立図と合いません。\n" + "\n".join(bad)
 
@@ -460,19 +485,30 @@ def design_assembly(llm, sandbox, request, result, budget=None, cancelled=lambda
         guard()
         ready = state["ready"]
         code = compose(state["data"], state["codes"], ready)
+        tried = motion.poses(state["data"], ready["params"], ready["motion"]) if ready["motion"] else []
         try:
-            built = build_code(sandbox, code, {}, "steel", max(60, min(400, left())), clashes=True)
+            built = build_code(sandbox, code, {}, "steel", max(60, min(600 if tried else 400, left())), clashes=True, poses=[ways for _, ways in tried])
         except CodeError as e:
             note(f"組み立てられません: {scrub(e)}", False)
             return [{"part": "", "name": "組み立て", "ok": False, "want": "できる", "got": scrub(e)[:500]}]
         rows = [r for u in ready["units"] for r in state["rows"].get(u["name"]) or [{"part": u["name"], "name": "部品ができた", "ok": False, "want": "できる", "got": "作れなかった"}]]
         rows += judge_clashes(ready, built["clashes"])
+        if tried:
+            rows += judge_motion(ready, built, [name for name, _ in tried], motion.joints(state["data"], ready["params"], ready["motion"]))
         result.code, result.built, result.checks = code, built, rows
         result.assembly = {"data": copy.deepcopy(state["data"]), "codes": dict(state["codes"])}
         result.raw_plan = result.assembly["data"]
         result.plan = {"title": ready["title"], "material": "steel", "params": ready["params"], "sources": ready["sources"], "labels": ready["labels"], "unchecked": []}
         on_built(built)
         return [r for r in rows if not r["ok"]]
+
+    def local(name, point):
+        """図面の点を、その部品の座標で言い直す。部品の形を直す担当者は、部品の座標で考える。"""
+        for u in state["ready"]["units"]:
+            for at in u["place"]:
+                if at["name"] == name:
+                    return f"units の {u['name']} の座標では (" + ", ".join(f"{round(v, 3) + 0.0:g}" for v in motion.put(motion.back(motion.spot(at["at"], at["rot"])), point)) + ")"
+        return None
 
     def change(extra, kind, words):
         """主任役に、直す所だけを決めさせて当てる。({書き直す部品: 指示}, 前の寸法)。"""
@@ -484,8 +520,9 @@ def design_assembly(llm, sandbox, request, result, budget=None, cancelled=lambda
             merged, write = merge(state["data"], data)
             return merged, write, read(merged, words, before if kind == "user" else None)
         shown = json.dumps(state["data"], ensure_ascii=False)
-        opening = [{"role": "system", "content": prompt.assembly_prompt() + prompt.ASSEMBLY_CHANGE + (prompt.DRAW if draw and kind == "user" else "")},
-                   {"role": "user", "content": f"依頼\n{request}\n\n今の組立図\n{shown}\n\n{extra}"}]
+        pictures = images if kind == "user" else ()
+        opening = [{"role": "system", "content": prompt.assembly_prompt() + prompt.ASSEMBLY_CHANGE + (prompt.DRAW if draw and kind == "user" else "") + (prompt.PHOTO if pictures else "")},
+                   {"role": "user", "content": with_images(f"依頼\n{request}\n\n今の組立図\n{shown}\n\n{extra}", pictures)}]
         merged, write, ready = decide(opening, accept)
         sources = state["ready"]["sources"]
         ready["sources"] = {n: sources.get(n, s) if s != "user" and before.get(n) == ready["params"][n] and kind != "user" else s for n, s in ready["sources"].items()}
@@ -513,13 +550,14 @@ def design_assembly(llm, sandbox, request, result, budget=None, cancelled=lambda
             extra = "利用者の依頼のとおりに直してください。頼まれていない所は変えません。" + (f"\n利用者が手で加えた編集（この後に、そのまま重ねます）\n{edits}" if edits else "") \
                 + f"\n\n今ある部品の外形（組立の座標、mm）\n{table(now)}{blocks_text(now)}" \
                 + (f"\n前にあなたが返したこと（依頼の最後の行は、これへの返事）\n{scrub(asked)}" if asked else "")
-            write, touched = change(extra, "user", request)
+            write, touched = change(extra + picks_text(picks, None if edits else local), "user", request)
             # 組立図が変わると決まってから、部品を作り直す。前から枠に合わない部品には、頼まれなければ触らない。
             before = build_code(sandbox, old, {}, "steel", 400) if edits else now
             wrong = recheck({u["name"] for u in state["ready"]["units"]})
             jobs = {**{n: w for n, w in wrong.items() if n in touched and n not in write}, **write}
         else:
-            opening = [{"role": "system", "content": prompt.assembly_prompt()}, {"role": "user", "content": request + (f"\n\n前にあなたが返したこと（依頼の最後の行は、これへの返事）\n{scrub(asked)}" if asked else "")}]
+            opening = [{"role": "system", "content": prompt.assembly_prompt() + (prompt.PHOTO if images else "")},
+                       {"role": "user", "content": with_images(request + (f"\n\n前にあなたが返したこと（依頼の最後の行は、これへの返事）\n{scrub(asked)}" if asked else ""), images)}]
             state["data"], state["ready"] = decide(opening, lambda data: (data, read(data, request)))
             ready = state["ready"]
             note(f"{len(ready['units'])} 種類・{sum(len(u['place']) for u in ready['units'])} 個の部品に分けました: " + "、".join(u["title"] for u in ready["units"]))
@@ -554,7 +592,7 @@ def design_assembly(llm, sandbox, request, result, budget=None, cancelled=lambda
         unused = "。依頼にあるのに使っていない数: " + "、".join(f"{n:g}" for n in state["ready"]["missing"]) if state["ready"]["missing"] else ""
         if bad:
             raise _End("unfinished", f"部品 {count} 個を組み立てましたが、合わない所が {len(bad)} か所残っています{allowed}{unused}")
-        result.status, result.message = "done", f"部品 {count} 個を組み立て、重なりがないことを確かめました{allowed}{unused}"
+        result.status, result.message = "done", f"部品 {count} 個を組み立て、重なりがないことを確かめました{'（動かした途中の姿勢でも）' if state['ready']['motion'] else ''}{allowed}{unused}"
     except _End as e:
         result.status, result.message = e.status, str(e)
     except (LLMError, SandboxError) as e:

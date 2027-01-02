@@ -76,6 +76,7 @@ def calculate(formula, params):
 # ---- 依頼文の数 ----------------------------------------------------------------
 def request_numbers(text):
     """依頼文に出てくる数。{書かれた数: 同じとみなす値}。cm や m が出てくる文では、mm に直した値も同じとみなす。"""
+    text = re.sub("[\u2460-\u2473]", " ", text)  # ①② は指した所の印。寸法ではない（NFKC にかけると 1、2 になる）
     text = unicodedata.normalize("NFKC", text)
     text = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", text)          # 1,000
     text = re.sub(r"(?<![\d.])1\s*(?=[つ個枚本](?!所))", "", text)  # 「1 個」は寸法ではない

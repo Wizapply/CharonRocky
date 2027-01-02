@@ -7,13 +7,14 @@ const AXES = { X: 'x', Y: 'y', Z: 'z' };
 const TITLES = { box: '直方体', cylinder: '円柱', cone: '円錐', sphere: '球', torus: '輪', wedge: 'くさび', extrude: '押し出し', revolve: '回転体', insert: '標準部品',
   move: '移動', copy: '複写', rotate: '回転', mirror: '鏡像', polar: '円形配列', scale: '尺度変更', union: '和', subtract: '差', intersect: '交差',
   fillet: 'フィレット', chamfer: '面取り', press: '押し引き', shell: 'シェル', delete: '削除', rename: '名前の変更', material: '材質',
-  block: 'ブロック化', place: 'ブロックの配置', explode: '分解' };
+  import: 'STEP の取り込み', block: 'ブロック化', place: 'ブロックの配置', explode: '分解' };
 const FIELDS = { at: '位置', size: '大きさ', r: '半径', r1: '半径 1', r2: '半径 2', h: '高さ', z: '底の高さ', angle: '角度', d: '量', t: '肉厚', by: '移動量' };
 // [命令, 絵, 名前, 説明, 別名…]。null は区切り
 const RIBBON = [
   ['作成', [['BOX', '⬛', '直方体', '2 つの角と高さ', 'REC'], ['CYLINDER', '🛢', '円柱', '中心、半径、高さ', 'CYL'], ['CONE', '🔺', '円錐', '中心、底と上の半径、高さ'],
     ['SPHERE', '⚪', '球', '中心と半径', 'SPH'], ['TORUS', '🍩', '輪', '中心、輪の半径、管の半径', 'TOR'], ['WEDGE', '📐', 'くさび', '2 つの角と高さ', 'WE'],
-    ['EXTRUDE', '⬆', '押し出し', '線で囲んで、高さを付ける', 'EXT', 'PL', 'PLINE', 'L'], ['REVOLVE', '🔄', '回転体', '正面に半分の断面を描き、Z 軸のまわりに回す', 'REV']]],
+    ['EXTRUDE', '⬆', '押し出し', '線で囲んで、高さを付ける', 'EXT', 'PL', 'PLINE', 'L'], ['REVOLVE', '🔄', '回転体', '正面に半分の断面を描き、Z 軸のまわりに回す', 'REV'],
+    ['IMPORT', '📂', '取り込み', 'STEP（.step / .stp）の部品を、図面に入れる。3D に落としてもよい', 'IMP', 'STEPIN']]],
   ['修正', [['MOVE', '✥', '移動', '選んで、基点から先へ動かす', 'M'], ['COPY', '⧉', '複写', '選んで、置く所を続けて指す', 'CO', 'CP'], ['ROTATE', '↻', '回転', '基点のまわりに回す', 'RO'],
     ['MIRROR', '◨', '鏡像', '平面の反対側へ写す', 'MI'], ['ARRAY', '⁘', '配列', '円形か直線に並べる', 'AR'], ['SCALE', '⤢', '尺度', '倍率で大きさを変える', 'SC'], ['ERASE', '🗑', '削除', '選んだ部品を消す', 'E', 'DEL']]],
   ['ソリッド編集', [['UNION', '∪', '和', '選んだ部品を 1 つにする', 'UNI'], ['SUBTRACT', '∖', '差', '部品から、別の部品の形をくり抜く', 'SU'], ['INTERSECT', '∩', '交差', '重なった所だけを残す', 'IN'],
@@ -21,9 +22,11 @@ const RIBBON = [
     ['PRESSPULL', '⇕', '押し引き', '平らな面を動かして、厚くしたり削ったりする', 'PP', 'PRESS'], ['SHELL', '▣', 'シェル', '選んだ面を開け、中をくり抜いて箱にする', 'SH']]],
   ['ブロック', [['BLOCK', '🧩', 'ブロック化', '選んだ部品をまとめて、名前を付ける。同じ物をいくつでも置けるようになる', 'B'], ['INSERT', '📍', '挿入', 'ブロックを、点を指して置く。続けて置ける', 'I'],
     ['EXPLODE', '💥', '分解', 'ブロックを、ばらの部品に戻す', 'X'], ['PART', '🔩', '標準部品', 'ボルト・軸受・歯車などを、下の一覧から選んで置く']]],
+  ['AI', [['ASK', '📌', 'ここを頼む', '直してほしい面・辺・部品を指して、AI に言葉で頼む', 'AI']]],
   ['確認', [['DIST', '📏', '距離', '2 点の距離を測る', 'DI'], ['INTERFERE', '⚠', '干渉', '部品どうしが重なっていないか調べる', 'INF'], ['HIDE', '👁', '隠す', '選んだ部品を隠す。何も選んでいなければ全部出す', 'H']]],
 ];
-const OTHER = [['UNDO', 'U'], ['REDO'], ['ZOOM', 'Z', 'FIT'], ['TOP'], ['FRONT'], ['RIGHT'], ['ISO'], ['PERSPECTIVE', 'PERS'], ['XRAY', 'XR'], ['SECTION', 'SEC', 'SECTIONPLANE'], ['NEW'], ['SAVE', 'QSAVE'], ['HELP', '?']];
+const OTHER = [['UNDO', 'U'], ['REDO'], ['ZOOM', 'Z', 'FIT'], ['TOP'], ['FRONT'], ['RIGHT'], ['ISO'], ['PERSPECTIVE', 'PERS'], ['XRAY', 'XR'], ['SECTION', 'SEC', 'SECTIONPLANE'], ['EXPLODEVIEW', 'EV'], ['BOM', 'PARTSLIST'], ['NEW'], ['SAVE', 'QSAVE'], ['HELP', '?']];
+const CALM = new Set([...OTHER.map(([n]) => n), 'ASK', 'HIDE', 'INTERFERE', 'ERASE']);  // 部品を離したり動かしたりした見た目のままで使える命令
 const COMMANDS = new Map([...RIBBON.flatMap(([, list]) => list.map(([id, , , , ...more]) => [id, ...more])), ...OTHER].flatMap((names) => names.map((n) => [n, names[0]])));
 
 const NAME = /^[\p{L}_][\p{L}\p{N}_-]{0,39}$/u;
@@ -364,6 +367,39 @@ export function startCad({ $, el, viewer, doc, change, act, materials, clashes }
       const at = await point(part.title + 'を置く点を指定', { empty: true });
       await commit({ op: 'insert', name: fresh(part.id)[0], at: at || [0, 0, 0], spec: { part: part.id, material: part.material, params: Object.fromEntries(part.params.map((p) => [p.key, p.default])) } });
     },
+    async IMPORT(file) {  // STEP を読んで、書いてある位置に置く
+      if (!file) { act.openStep(); return; }
+      if (file.size > 44e6) throw new Error('「' + file.name + '」は大きすぎます（44 MB まで）');
+      busy = true;
+      showPrompt();
+      say('「' + file.name + '」を読んでいます…');
+      let got;
+      try { got = await act.importStep(file); } finally { busy = false; }
+      const used = taken(), names = got.names.map((n) => {  // 今ある名前とぶつかる物は、番号を付ける
+        let name = n;
+        for (let k = 2; used.has(name); k++) name = n.slice(0, 36) + '_' + k;
+        used.add(name);
+        return name;
+      });
+      const first = !parts().length;
+      if (!await commit({ op: 'import', names, files: got.files, ways: got.ways })) return;
+      if (first) viewer.fit();
+      if (got.broken) say('⚠ 壊れている形が ' + got.broken + ' 個あります。直すまで保存できません', 'rkWarn');
+      say('材質は入っていないので、' + (materials().find((m) => m.id === doc().material)?.title || '鋼') + 'にしました。選んで、インスペクターで変えられます');
+      say('形そのものは AI へ送りません（部品の名前と、大きさなどの計測値は送ります）。メーカーの CAD は、提供元の利用条件を確かめてください');
+    },
+    async ASK() {
+      act.askAi();
+      for (const n of selected) { const p = viewer.parts.get(n); if (p && selected.size <= 6) act.pin(viewer.spotOf(p)); }
+      select([]);
+      for (let whole = false; ;) {
+        const s = await ask('spot', '直してほしい' + (whole ? '部品' : '面か辺') + 'をクリック（Enter で終わり、右の欄に書く）', { empty: true, whole, keys: { P: whole ? '面や辺を指す' : '部品ごと指す' } });
+        if (s === null) break;
+        if (s === 'P') { whole = !whole; continue; }
+        act.pin(s);
+      }
+      act.askAi(true);
+    },
     async DIST() {
       const a = await point('1 つ目の点を指定', { from: null, any: true });
       const b = await point('2 つ目の点を指定', { from: a, level: a[2], any: true, preview: (p) => [{ line: [a, p] }], tip: (p) => text(size(sub(p, a))) + ' mm' });
@@ -394,6 +430,8 @@ export function startCad({ $, el, viewer, doc, change, act, materials, clashes }
     async TOP() { act.look('top'); }, async FRONT() { act.look('front'); }, async RIGHT() { act.look('right'); }, async ISO() { act.look('iso'); },
     async PERSPECTIVE() { act.view.lens(); },
     async SECTION() { act.view.section(); },
+    async EXPLODEVIEW() { act.view.explode(); },
+    async BOM() { act.view.bom(); },
     async XRAY() {  // 選んであれば、その部品だけを半透明にする
       const of = [...viewer.parts.values()].filter((p) => selected.has(p.name));
       if (!of.length) { act.view.xray(); return; }
@@ -415,6 +453,7 @@ export function startCad({ $, el, viewer, doc, change, act, materials, clashes }
   async function run(id, given) {  // given: 下の一覧で選んだ、置く物
     if (!on() || busy) return;
     if (command) { cancel(); await new Promise((done) => setTimeout(done)); }
+    if (!CALM.has(id)) act.view.still();  // 図面の座標で描くので、元の位置へ戻す
     command = id;
     if (!OTHER.some(([n]) => n === id)) repeat = id;
     base = null;
@@ -569,6 +608,10 @@ export function startCad({ $, el, viewer, doc, change, act, materials, clashes }
     } else if (w.kind === 'face') {
       w.now = viewer.pickFace(mouse.x, mouse.y);
       viewer.mark({ faces: [...(w.found || []), ...(w.now ? [w.now] : [])] });
+    } else if (w.kind === 'spot') {
+      const s = w.now = viewer.pickSpot(mouse.x, mouse.y, w.whole), p = s && viewer.parts.get(s.part);
+      viewer.mark(!s ? {} : s.geometry ? { faces: [{ geometry: s.geometry, matrix: p.mesh.matrix }] } : { edges: [{ points: s.points.map((q) => q.clone().applyMatrix4(p.mesh.matrix)) }] });
+      words = s ? s.part : '';
     } else if (w.kind === 'edge') {
       w.now = viewer.pickEdge(mouse.x, mouse.y);
       viewer.mark({ edges: [...w.found, ...(w.now ? [w.now] : [])] });
@@ -598,6 +641,7 @@ export function startCad({ $, el, viewer, doc, change, act, materials, clashes }
     move();
     if (w.kind === 'point' && w.now) answer(w.now);
     else if (w.kind === 'number' && w.now !== null && w.now !== undefined && check(w.now)) answer(w.now);
+    else if (w.kind === 'spot') { if (w.now) answer(w.now); }
     else if (w.now && (w.kind === 'face' || w.kind === 'edge')) {
       if (!w.found) { answer(w.now); return; }
       if (w.found.length && w.found[0].part !== w.now.part) { say('同じ部品の中から選んでください（' + w.found[0].part + '）', 'rkBad'); return; }
@@ -616,12 +660,13 @@ export function startCad({ $, el, viewer, doc, change, act, materials, clashes }
     for (const n of list.flatMap((n) => inner(unit(n)))) if (parts().some((p) => p.name === n)) selected.add(n);  // ブロックは、まとめて選ぶ
     glow();
     render();
+    act.view.bomRender();
   }
   const glow = () => viewer.glow(selected, new Set(inner(hover)));
 
   // ---- 右の欄（部品、選んだ物、履歴）-----------------------------------------------
   function describe(e) {
-    const of = e.of ? (Array.isArray(e.of) ? e.of.length > 2 ? e.of.length + ' 個' : e.of.join('・') : e.of) : e.name;
+    const of = e.of ? (Array.isArray(e.of) ? e.of.length > 2 ? e.of.length + ' 個' : e.of.join('・') : e.of) : e.op === 'import' ? e.names.length > 2 ? e.names.length + ' 個' : e.names.join('・') : e.name;
     const value = e.op === 'box' || e.op === 'wedge' ? e.size.map(text).join(' × ') : e.op === 'cylinder' ? 'φ' + text(e.r * 2) + ' × ' + text(e.h) : e.op === 'sphere' ? 'φ' + text(e.r * 2)
       : e.op === 'subtract' ? '− ' + e.by.join('・') : e.op === 'fillet' ? 'R' + text(e.r) + '・' + e.edges.length + ' 辺' : e.op === 'chamfer' ? 'C' + text(e.d) + '・' + e.edges.length + ' 辺'
         : e.op === 'press' ? (e.d > 0 ? '+' : '') + text(e.d) : e.op === 'rename' ? '→ ' + e.name : e.op === 'material' ? '→ ' + (materials().find((m) => m.id === e.material)?.title || e.material) : e.op === 'rotate' ? text(e.angle) + '°'
@@ -803,7 +848,9 @@ export function startCad({ $, el, viewer, doc, change, act, materials, clashes }
       hover = '';
       glow();
       render();
+      act.view.render();
     },
+    chosen: () => selected,
     stop() { if (command) cancel(); open.clear(); selected.clear(); },
   };
 }

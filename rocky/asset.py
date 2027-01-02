@@ -3,6 +3,7 @@
 版のフォルダの中身。正本は part.py と plan.json で、ほかはそこから作った物。
   part.py         形のコード。手で加えた編集も入り、これだけで形を作れる（動かすのは隔離の中だけ）
   edits.json、base.py  手で加えた編集の一覧と、その前のコード（編集があるときだけ）
+  import_<印>.brep  STEP から取り込んだ形。part.py は、印（中身の sha256）でこれを指す
   plan.json       AI が先に決めた寸法と期待値（式のまま）
   assembly.json   組立図と、部品ごとのコード（部品の多い機械だけ）
   build.json      今の寸法、計測値、検査の結果、依頼文
@@ -17,6 +18,7 @@ import struct
 import zipfile
 from dataclasses import dataclass, field
 
+from . import imports
 from .design import Base
 from .drawing import compose
 
@@ -105,6 +107,8 @@ def of_folder(folder, build, name):
     def read(file):
         path = folder / file
         return path.read_text("utf-8") if path.is_file() else None
+    for path in folder.glob("import_*.brep"):
+        imports.put(path.read_bytes())
     edits, assembly, plan = (json.loads(t) if (t := read(f)) else None for f in ("edits.json", "assembly.json", "plan.json"))
     code = read("base.py")
     return Source(build["title"], read("part.py") if code is None else code, build["spec"]["params"], build["spec"]["material"], edits or [],
@@ -121,6 +125,7 @@ def pack(source, built, versions):
                       "triangles": p["triangles"], "solids": p["solids"], "sha": hashlib.sha256(glb).hexdigest(), **place})
     whole = compose(source.code, source.edits)
     files["part.py"] = whole.encode()
+    files |= {f"import_{sha}.brep": data for sha, data in imports.used(whole).items()}
     if source.edits:
         files["edits.json"] = json.dumps(source.edits, ensure_ascii=False, indent=1).encode()
         files["base.py"] = source.code.encode()

@@ -20,6 +20,9 @@ from .config import ROOT
 from .design import MAX_REQUEST, Design, design
 from .kernel import versions
 from .llm import LLM
+from .motion import public as motion_of
+from .photo import MAX_IMAGES, read_images
+from .pick import MAX_PICKS, read_picks, title as pick_title
 from .sandbox import Sandbox
 from .store import Conflict
 
@@ -27,13 +30,16 @@ KEEP = 30  # 覚えておく依頼の数
 
 
 class Job:
-    def __init__(self, text, before, base, base_title, asked, home):
+    def __init__(self, text, before, base, base_title, asked, home, picks=(), images=()):
         self.id = secrets.token_hex(6)
         self.text = text                # 今回、利用者が書いた文
         self.before = before            # 続きのとき、それより前の依頼文
         self.base, self.base_title = base, base_title
         self.asked = asked              # 続きのとき、AI の質問や断った理由
         self.home = home                # 直している、保存した設計の名前。まだ無ければ空
+        self.picks = list(picks)        # 画面で指した所（pick.py）
+        self.images = list(images)      # 付けた写真やスケッチ（photo.py）
+        self.motion = None              # 動く機械なら、画面が動かすのに要る物（motion.py）
         self.saved = 0                  # この形を保存した版
         self.model = ""
         self.stop = threading.Event()
@@ -57,7 +63,7 @@ class Job:
 
     def public(self):
         r, built = self.result, self.built
-        out = {"id": self.id, "text": self.text, "editing": self.base_title, "status": r.status if r else "running",
+        out = {"id": self.id, "text": self.text, "picks": [pick_title(p) for p in self.picks], "images": len(self.images), "editing": self.base_title, "status": r.status if r else "running",
                "home": self.home, "saved": self.saved, "phase": self.phase, "steps": list(self.steps), "shape": self.shape,
                "seconds": round(self.seconds if self.seconds is not None else time.monotonic() - self.started, 1),
                "parts": [{k: p[k] for k in ("name", "material", "size", "min", "volume", "mass", "solids", "matrix", "sha") if k in p} for p in built["parts"]] if built else [],
@@ -66,7 +72,7 @@ class Job:
             plan = r.plan or {}
             out |= {"message": r.message, "title": plan.get("title", ""), "material": plan.get("material", ""),
                     "params": [{"name": n, "title": plan.get("labels", {}).get(n, ""), "value": v, "source": plan["sources"][n]} for n, v in plan.get("params", {}).items()],
-                    "edits": r.edits, "savable": r.savable, "assembly": r.assembly is not None, "titles": titles(r.assembly),
+                    "edits": r.edits, "savable": r.savable, "assembly": r.assembly is not None, "motion": self.motion, "titles": titles(r.assembly),
                     "unchecked": r.unchecked, "checks": r.checks, "changes": r.changes, "code": r.code or "",
                     "calls": r.calls, "tokens": r.tokens}
         return out
@@ -116,8 +122,12 @@ class Jobs:
         with self._lock:
             return self._jobs[job_id]
 
-    def start(self, text, after=None, saved=None):
-        """after は、続きにする Job の番号。saved は、保存した設計を直すときの (設計の名前, 題名, Base)。どちらも無ければ新しく作る。"""
+    def start(self, text, after=None, saved=None, picks=(), images=()):
+        """after は、続きにする Job の番号。saved は、保存した設計を直すときの (設計の名前, 題名, Base)。どちらも無ければ新しく作る。
+
+        picks と images は、画面で指した所と、付けた写真（検査する前の物）。
+        """
+        picks, images = read_picks(list(picks)), read_images(list(images))
         if not isinstance(text, str) or not text.strip():
             raise ValueError("作ってほしい物を書いてください")
         if not isinstance(after, str | None):
@@ -134,6 +144,9 @@ class Jobs:
             if after and after not in self._jobs:
                 raise ValueError("続きにする依頼が、もうありません（Rocky を起動し直すと消えます）。「新しく作る」から始めてください")
             job = Job(text.strip(), "", saved[2], saved[1], "", saved[0]) if saved else self._follow(text.strip(), self._jobs[after] if after else None)
+            job.picks, job.images = (job.picks + picks)[-MAX_PICKS:], (job.images + images)[-MAX_IMAGES:]
+            if job.picks and not job.base:
+                raise ValueError("指した所は、今ある図面を直すときだけ使えます。「新しく作る」では外してください")
             job.model = config.model
             if len(job.request) > MAX_REQUEST:
                 raise ValueError(f"依頼が長すぎます（続きを含めて {MAX_REQUEST} 字まで）。短くするか、「新しく作る」から始めてください")
@@ -152,8 +165,8 @@ class Jobs:
         if last.built and (r.code or r.edits) and r.plan:  # 形がある → その部品を直す
             return Job(text, "", of_result(r, "", "").base(), r.plan["title"], "", last.home)
         if r.status in ("error", "cancelled"):  # 前の文は無かったことにして、同じ所からやり直す
-            return Job(text, last.before, last.base, last.base_title, last.asked, last.home)
-        return Job(text, last.request, last.base, last.base_title, r.message if r.status in ("question", "stopped") else "", last.home)
+            return Job(text, last.before, last.base, last.base_title, last.asked, last.home)  # 指した所と写真は、画面がもう一度送る
+        return Job(text, last.request, last.base, last.base_title, r.message if r.status in ("question", "stopped") else "", last.home, last.picks, last.images)
 
     def _run(self, job, config):
         planned = False
@@ -174,12 +187,13 @@ class Jobs:
             self.sandbox.ensure_verified()
             job.phase = "今の部品を測っています" if job.base else "AI に頼んでいます"
             result = design(ask, self.sandbox, job.request, cancelled=job.stop.is_set, on_step=on_step, base=job.base,
-                            asked=job.asked, on_built=job.show)
+                            asked=job.asked, on_built=job.show, picks=job.picks, images=job.images)
         except Exception as e:
             from .sandbox import SandboxError
             if not isinstance(e, SandboxError):
                 traceback.print_exc(file=sys.stderr)
             result = Design(status="error", message=str(e) if isinstance(e, SandboxError) else "Rocky の内部で失敗しました。起動した画面の記録を確かめてください")
+        job.motion = motion_of(result.assembly, result.plan["params"], result.edits) if result.built and result.assembly else None
         job.show(result.built)  # 最後に試した形ではなく、一番良い形を見せる
         job.seconds = time.monotonic() - job.started
         job.result = result     # 最後に入れる。これで「終わった」と見える

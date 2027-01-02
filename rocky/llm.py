@@ -1,6 +1,6 @@
 """AI との通信。OpenAI 互換の POST {url}/chat/completions。
 
-送るのは model と messages だけ（temperature は設定したときだけ）。max_tokens などは、提供元とモデルの世代で
+送るのは model と messages だけ（写真を付けたときは、messages に image_url で入る。temperature は設定したときだけ）。max_tokens などは、提供元とモデルの世代で
 名前や可否が違い、送ると断られることがあるので送らない（Charon Core と同じ）。
 
 キーは Authorization にだけ載せ、エラー文や記録には出さない。転送（リダイレクト）には従わない。
@@ -106,6 +106,8 @@ class LLM:
                 if 300 <= e.code < 400:
                     raise LLMError("接続先が別の住所へ転送しようとしました。キーを守るため従いません。URL を確かめてください") from None
                 why = _WHY.get(e.code, "AI のサーバーが失敗しました")
+                if e.code in (400, 404, 415, 422) and b'"image_url"' in (data or b""):
+                    why += "。写真を受け取れないモデルかもしれません。写真を外すか、画像を読めるモデルにしてください"
                 raise LLMError(f"{why}（HTTP {e.code}）" + (f": {self._clean(text)}" if text else "")) from None
             except (TimeoutError, socket.timeout):
                 raise LLMError("時間内に AI の返事がありませんでした") from None

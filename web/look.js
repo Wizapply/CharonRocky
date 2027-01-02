@@ -1,5 +1,5 @@
-// 3D の見え方（透視と平行、半透明、断面）。図面は変えない。
-export function startLook({ $, viewer }) {
+// 3D の見え方（透視と平行、半透明、断面、分解表示）。図面は変えない。
+export function startLook({ $, viewer, bom, motion }) {
   const { cut } = viewer, keep = (key, v) => localStorage.setItem('rocky.' + key, v);
   const axes = document.querySelectorAll('#cutBar [data-axis]'), lenses = document.querySelectorAll('[data-lens]');
   let timer = 0, way = 1;
@@ -81,5 +81,6 @@ export function startLook({ $, viewer }) {
   viewer.onCut = show;
   if (localStorage.getItem('rocky.lens') === 'ortho') viewer.setOrtho(true);
   show();
-  return { lens: () => lens(viewer.camera.isOrthographicCamera ? 'perspective' : 'ortho'), xray, section };
+  return { lens: () => lens(viewer.camera.isOrthographicCamera ? 'perspective' : 'ortho'), xray, section, explode: () => bom.explode(), bom: () => bom.show(),
+    still() { bom.still(); motion.still(); }, render() { motion.render(); bom.render(); }, bomRender: bom.render };
 }

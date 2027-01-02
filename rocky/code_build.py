@@ -11,7 +11,7 @@ import struct
 import threading
 import time
 
-from . import catalog
+from . import catalog, imports
 from .sandbox import SandboxError
 
 MAX_CODE = 512 * 1024
@@ -134,9 +134,25 @@ def run_code(sandbox, code, params=None, material="steel", timeout=60, checked=T
     """
     params = params or {}
     _given(code, params, material)
-    made, shapes, attempts = _ask(sandbox, {"do": "run", "code": code, "params": params, "checked": bool(checked)},
-                                  (), timeout, MAX_SHAPES)
+    given = imports.used(code)
+    made, shapes, attempts = _ask(sandbox, {"do": "run", "code": code, "params": params, "checked": bool(checked), "imports": list(given)},
+                                  list(given.values()), timeout, MAX_SHAPES)
     return _ran(made, shapes, params, material), shapes, attempts
+
+
+def read_step(sandbox, data, timeout=300):
+    """STEP を隔離の中で読む。{"names", "files": [sha], "ways"（solid.py の import 命令の中身）, "fixed", "broken"}。形は imports.py に入る。"""
+    if not data.lstrip()[:14].startswith(b"ISO-10303-21;"):
+        raise CodeError("STEP のファイルではありません（.step か .stp を選んでください）")
+    answer, files, _ = _ask(sandbox, {"do": "import"}, [data], timeout, MAX_SHAPES)
+    parts = answer.get("parts")
+    _need(isinstance(parts, list) and _named([p.get("name") if isinstance(p, dict) else None for p in parts], MAX_PARTS) and all(
+        type(p.get("file")) is int and 0 <= p["file"] < len(files) for p in parts), "部品の一覧")
+    _need(all(p.get("way") is None or isinstance(p["way"], list) and len(p["way"]) == 12 and all(map(_number, p["way"])) for p in parts), "置き場所")
+    _need(all(type(answer.get(k)) is int for k in ("fixed", "broken")), "直した数")
+    shas = [imports.put(f) for f in files]
+    return {"names": [p["name"] for p in parts], "files": [shas[p["file"]] for p in parts], "ways": [p["way"] for p in parts],
+            "fixed": answer["fixed"], "broken": answer["broken"]}
 
 
 def _given(code, params, material):
@@ -174,21 +190,27 @@ def _overlaps(found, names):
     return [(names[a], names[b], *rest) for a, b, *rest in found]
 
 
-def build_code(sandbox, code, params=None, material="steel", timeout=60, checked=True, probes=(), clashes=False):
+def build_code(sandbox, code, params=None, material="steel", timeout=60, checked=True, probes=(), clashes=False, poses=()):
     """{"params", "frames", "parts": [{"name", "material", "glb", "step", 計測値…}], "blocks", "groups", "clashes", "attempts"}。
 
     失敗は CodeError（コードを直せばよい）か SandboxError（この PC では動かせない）。
     probes は、形に通して中身のある区間を測る線と円（code_worker.probe_shape）。どの部品にも同じ物を通す。
     checked=False は構文検査を外す。隔離だけで守れているかの試験に使う。
     clashes を付けると、部品どうしの重なりも測る。[(名前, 名前, 体積 mm3, 最小の角, 大きさ)]。
+    poses は、部品を動かした姿勢 [{部品: 今の位置からの動き（motion.py の way）}]。それぞれでの重なりが
+    "sweep" [(姿勢の番号, 名前, 名前, 体積, 最小の角, 大きさ)]、時間内に測れた姿勢の数が "swept" に入る。
     """
     made, shapes, attempts = run_code(sandbox, code, params, material, timeout, checked)
     names = made["parts"]
-    measured, files, _ = _ask(sandbox, {"do": "measure", "materials": made["materials"], "probes": list(probes), "clashes": bool(clashes)},
+    places = [{str(names.index(n)): [float(v) for row in way for v in row] for n, way in pose.items() if n in names} for pose in poses]
+    measured, files, _ = _ask(sandbox, {"do": "measure", "materials": made["materials"], "probes": list(probes), "clashes": bool(clashes), "poses": places, "seconds": timeout * 0.6},
                               shapes[:len(names)], timeout, MAX_FILES)
     parts, overlaps = measured.get("parts"), measured.get("clashes")
     _need(isinstance(parts, list) and len(parts) == len(names) and len(files) == 2 * len(names), "計測値の数")
     overlaps = _overlaps(overlaps, names)
+    swept, done = measured.get("sweep"), measured.get("swept")
+    _need(type(done) is int and 0 <= done <= len(places) and isinstance(swept, list) and len(swept) <= 1000 and all(isinstance(c, list) and c and type(c[0]) is int and 0 <= c[0] < len(places) for c in swept), "動かした姿勢の重なり")
+    moved = [(c[0], *_overlaps([c[1:]], names)[0]) for c in swept]
     result = []
     for i, (name, m) in enumerate(zip(names, parts)):
         _need(_sizes(m) and isinstance(m.get("probes"), list) and len(m["probes"]) == len(probes) and all(map(_runs, m["probes"])), "計測値")
@@ -198,7 +220,7 @@ def build_code(sandbox, code, params=None, material="steel", timeout=60, checked
         result.append({"name": name, "material": made["materials"][i], "glb": glb, "step": step, **{k: m[k] for k in (
             "size", "min", "center", "volume", "mass", "solids", "faces", "triangles", "valid", "cylinders", "probes")}})
     return {"params": made["params"], "frames": made["frames"], "parts": result, "attempts": attempts,
-            "clashes": overlaps, "blocks": {n: {"at": v["at"], "parts": v["parts"]} for n, v in made["blocks"].items()}, "groups": made["groups"]}
+            "clashes": overlaps, "sweep": moved, "swept": done, "blocks": {n: {"at": v["at"], "parts": v["parts"]} for n, v in made["blocks"].items()}, "groups": made["groups"]}
 
 
 class CodeSession:
@@ -209,14 +231,15 @@ class CodeSession:
 
     def __init__(self, sandbox, code):
         self._sandbox, self._code = sandbox, code
-        self._worker, self._noted = sandbox.worker(), 0
+        self._worker, self._noted, self._first = sandbox.worker(), 0, True
 
     def run(self, params, material, timeout=120):
         """run_code と同じ (返事, [形])。コードの失敗（CodeError）の後も、続けて使える。"""
         _given(self._code, params, material)
-        message = {"do": "run", "params": params, "code": self._code, "checked": True, "stay": True}
+        given, self._first = imports.used(self._code) if self._first else {}, False
+        message = {"do": "run", "params": params, "code": self._code, "checked": True, "stay": True, "imports": list(given)}
         try:
-            made, shapes = self._worker.ask(message, (), timeout, MAX_SHAPES)
+            made, shapes = self._worker.ask(message, list(given.values()), timeout, MAX_SHAPES)
         except SandboxError as e:
             raise CodeError(str(e), None, self._worker.attempts) from e
         finally:
@@ -241,6 +264,7 @@ class EditSession:
     def __init__(self, sandbox, names, materials, shapes, blocks, groups):
         self._worker = sandbox.worker()
         self._files = {}  # 番号 → .glb
+        self._sent = set()  # もう渡した、取り込んだ形
         self.load(names, materials, shapes, blocks, groups)
 
     def load(self, names, materials, shapes, blocks, groups):
@@ -258,7 +282,9 @@ class EditSession:
 
         matrix は .glb の置き場所（画面の座標の 4×4）。None なら、そのまま。
         """
-        answer, files = self._call({"do": "edit", "edits": edits, "material": material})
+        given = imports.used(json.dumps([e["files"] for e in edits if e["op"] == "import"]), self._sent)
+        answer, files = self._call({"do": "edit", "edits": edits, "material": material, "imports": list(given)}, list(given.values()))
+        self._sent |= given.keys()
         parts, failed, files = answer.get("parts"), answer.get("failed"), iter(files)
         _need(isinstance(parts, list) and len(parts) <= MAX_PARTS, "部品の数")
         _need(failed is None or isinstance(failed, dict) and type(failed.get("index")) is int and isinstance(failed.get("error"), str), "失敗の理由")

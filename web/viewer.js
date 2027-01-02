@@ -112,6 +112,29 @@ function snapsOf(edges) {
   return edges.userData.snaps = found;
 }
 
+// 面の頂点から、平らか、円筒か、ほかの曲面かを見分ける。図面の座標で { shape, normal か r・axis・center・hole }
+function kindOf(points, normals) {
+  const n0 = normals[0], far = normals.reduce((a, n) => n.dot(n0) < a.dot(n0) ? n : a, n0);
+  if (far.dot(n0) > 1 - 1e-5) return { shape: 'plane' };
+  const turned = normals.reduce((a, n) => n.clone().cross(n0).lengthSq() > a.clone().cross(n0).lengthSq() ? n : a, n0);
+  const axis = turned.clone().cross(n0).normalize(), flat = (v) => v.clone().addScaledVector(axis, -v.dot(axis));
+  if (normals.some((n) => Math.abs(n.dot(axis)) > 2e-3)) return { shape: 'curve' };
+  // 頂点は円筒にきっちり載っているが、向きは三角形でならしてあり少しずれる。だから円は頂点に当てはめ、向きは穴かどうかだけに使う。
+  const u = flat(n0).normalize(), v = axis.clone().cross(u), o = points[0], spots = points.map((p) => { const d = p.clone().sub(o); return [d.dot(u), d.dot(v)]; });
+  const sum = (f) => spots.reduce((s, [x, y]) => s + f(x, y), 0) / spots.length, mx = sum((x) => x), my = sum((x, y) => y);
+  const xx = sum((x) => (x - mx) ** 2), yy = sum((x, y) => (y - my) ** 2), xy = sum((x, y) => (x - mx) * (y - my)), det = xx * yy - xy * xy;
+  if (!(det > 1e-9 * (xx + yy) ** 2)) return { shape: 'curve' };
+  const zx = sum((x, y) => (x - mx) * ((x - mx) ** 2 + (y - my) ** 2)) / 2, zy = sum((x, y) => (y - my) * ((x - mx) ** 2 + (y - my) ** 2)) / 2;
+  const cx = mx + (zx * yy - zy * xy) / det, cy = my + (zy * xx - zx * xy) / det, far2 = spots.map(([x, y]) => Math.hypot(x - cx, y - cy)), r0 = far2.reduce((s, d) => s + d, 0) / far2.length;
+  if (far2.some((d) => Math.abs(d - r0) > Math.max(r0 * 0.005, 1e-6))) return { shape: 'curve' };
+  const center = flat(o.clone().addScaledVector(u, cx).addScaledVector(v, cy)), out = normals.map((n, k) => n.dot(flat(points[k]).sub(center)) / r0), r = out[0] < 0 ? -r0 : r0;
+  if (out.some((d) => d * Math.sign(r) < 0.97)) return { shape: 'curve' };
+  const along = points.map((p) => p.dot(axis)), middle = (Math.min(...along) + Math.max(...along)) / 2;
+  return { shape: 'cylinder', r: Math.abs(r) * 1000, hole: r < 0, axis: way(axis), center: toCad(center.addScaledVector(axis, middle)) };
+}
+const way = (v) => { const a = [v.x, -v.z, v.y], big = a.reduce((x, y) => Math.abs(y) > Math.abs(x) + 1e-6 ? y : x); return a.map((c) => +(big < 0 ? -c : c).toFixed(6) + 0); };
+const spanOf = (points) => { const all = points.map(toCad); return { low: [0, 1, 2].map((i) => Math.min(...all.map((p) => p[i]))), high: [0, 1, 2].map((i) => Math.max(...all.map((p) => p[i]))) }; };
+
 // 平面 plane で切った線（切り口の輪郭）を、out に線分で足す。
 function sliceInto(out, mesh, plane) {
   const local = plane.clone().applyMatrix4(mesh.matrix.clone().invert()), { x, y, z } = local.normal, w = local.constant;
@@ -171,6 +194,10 @@ export class Viewer {
     this.controls.addEventListener('change', () => this.draw());
     this.ray = new THREE.Raycaster();
     this.parts = new Map();
+    this.rest = null;      // 離したり動かしたりする前の、全体の外形。box は今の見た目の外形
+    this.spread = 0;       // 分解表示。0 はそのまま、1 は全部離す
+    this.away = null;      // 部品の名前 → 離す向きと量（m）。away() で決める
+    this.pose = null;      // 部品の名前 → 動く機械の、今の位置からの動き（画面の座標の Matrix4）
     this.drawing = false;  // 作図中は、格子を高さ 0 に置き、軸を出す
     this.scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x3a3530, 2.2));
     for (const [x, y, z, power] of [[2, 4, 3, 2.6], [-3, 2, -2, 1.2]]) {
@@ -199,7 +226,8 @@ export class Viewer {
     this.ghost = new THREE.Group();   // 作る前の下見。中の座標は図面（mm、Z が上）
     this.ghost.matrixAutoUpdate = false;
     this.ghost.matrix.copy(CAD);
-    this.scene.add(this.hints, this.ghost);
+    this.pins = new THREE.Group();    // AI に直してほしい所として指した面や辺。部品に付いて動く
+    this.scene.add(this.hints, this.ghost, this.pins);
     new ResizeObserver(() => this.resize()).observe(canvas);
     this.resize();
   }
@@ -229,7 +257,7 @@ export class Viewer {
   show(items, keepView) {
     const before = this.parts;
     this.parts = new Map();
-    this.box = items.length ? new THREE.Box3() : null;
+    this.rest = items.length ? new THREE.Box3() : null;
     items.forEach((item, i) => {
       let p = before.get(item.name);
       if (p && item.key && p.key === item.key) before.delete(item.name);
@@ -246,29 +274,52 @@ export class Viewer {
         p.mesh.userData.part = p;
       }
       const at = item.matrix || new THREE.Matrix4();
-      if (!p.box || !p.mesh.matrix.equals(at)) for (const o of [p.mesh, p.lines, ...(p.caps || []).slice(0, 2)]) { o.matrix.copy(at); o.updateMatrixWorld(true); }
-      p.box = item.span ? new THREE.Box3().setFromPoints([toWorld(item.span.min), toWorld(item.span.min.map((v, k) => v + item.span.size[k]))]) : p.mesh.geometry.boundingBox.clone().applyMatrix4(at);
+      p.home = at;
+      p.rest = item.span ? new THREE.Box3().setFromPoints([toWorld(item.span.min), toWorld(item.span.min.map((v, k) => v + item.span.size[k]))]) : p.mesh.geometry.boundingBox.clone().applyMatrix4(at);
       p.mesh.material.color.setRGB(...p.pbr.baseColorFactor.slice(0, 3));  // glTF の値は線形
       const tint = item.tint ?? i;
       if (tint) p.mesh.material.color.lerp(new THREE.Color().setHSL(tint * 0.382 % 1, 0.6, 0.5), items.length > 6 ? 0.25 : 0.45);  // 材質が同じ部品どうしを見分ける
       this.parts.set(item.name, p);
-      this.box.union(p.box);
+      this.rest.union(p.rest);
     });
     const used = new Set([...this.parts.values()].flatMap((p) => [p.mesh.geometry, p.lines.geometry]));
     for (const p of before.values()) {
       for (const o of [p.mesh, p.lines]) { this.group.remove(o); if (!used.has(o.geometry)) o.geometry.dispose(); o.material.dispose(); }  // 形は、また使えば送り直される
       if (p.caps) { this.caps.remove(...p.caps); p.caps[2].material.dispose(); }
     }
+    this.away = null;
+    this.arrange();
     this.makeGrid();
     this.apply();
     if (!keepView) this.look('iso');
     this.draw();
   }
 
+  // 部品を、図面の位置から、離した所（分解表示）と動かした所（pose）へ置く。図面の座標は変わらない
+  arrange() {
+    if (this.spread && !this.away) this.away = this.onSpread?.([...this.parts.values()]) || new Map();
+    this.box = this.parts.size ? new THREE.Box3() : null;
+    for (const p of this.parts.values()) {
+      const off = this.spread && this.away.get(p.name), move = this.pose?.get(p.name);
+      p.shift = off || move ? (move ? move.clone() : new THREE.Matrix4()) : null;
+      if (off) p.shift.premultiply(new THREE.Matrix4().makeTranslation(off.x * this.spread, off.y * this.spread, off.z * this.spread));
+      const at = p.shift ? p.shift.clone().multiply(p.home) : p.home;
+      if (!p.box || !p.mesh.matrix.equals(at)) for (const o of [p.mesh, p.lines, ...(p.caps || []).slice(0, 2)]) { o.matrix.copy(at); o.updateMatrixWorld(true); }
+      p.box = p.shift ? p.rest.clone().applyMatrix4(p.shift) : p.rest;
+      this.box.union(p.box);
+    }
+    for (const o of this.pins.children) { const p = this.parts.get(o.userData.part); o.visible = !!p; if (p) { o.matrix.copy(p.mesh.matrix); o.updateMatrixWorld(true); } }
+  }
+
+  setSpread(v) { this.spread = v; this.arrange(); this.apply(); }
+  setPose(pose) { this.pose = pose; this.arrange(); this.apply(); }
+  still() { return !this.spread && !this.pose; }
+  home(point, part) { return part.shift ? point.clone().applyMatrix4(part.shift.clone().invert()) : point; }  // 見えている点の、図面での点
+
   makeGrid() {
     if (this.grid) { this.scene.remove(this.grid); this.grid.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); }); }
     this.grid = new THREE.Group();
-    const size = (this.box || BLANK).getSize(V());
+    const size = (this.rest || BLANK).getSize(V());
     const cell = this.drawing ? Math.max(0.01, 10 ** Math.ceil(Math.log10(Math.max(size.x, size.z) / 20))) : 10 ** Math.ceil(Math.log10(Math.max(size.x, size.z) / 10));
     const n = this.drawing ? 40 : 20, half = cell * n / 2;
     this.grid.add(new THREE.GridHelper(cell * n, n, 0x4a5262, 0x2c313b));
@@ -278,7 +329,7 @@ export class Viewer {
       for (const [color, to] of [[0xb04848, V(half, lift, 0)], [0x4c9a55, V(0, lift, -half)]]) {  // X は赤、Y は緑
         this.grid.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([V(0, lift, 0), to]), new THREE.LineBasicMaterial({ color })));
       }
-    } else this.grid.position.y = this.box ? this.box.min.y - size.y * 0.001 : 0;
+    } else this.grid.position.y = this.rest ? this.rest.min.y - size.y * 0.001 : 0;
     this.scene.add(this.grid);
   }
 
@@ -405,14 +456,15 @@ export class Viewer {
   pickFace(x, y) {
     const h = this.hit(x, y);
     if (!h?.face) return null;  // 切り口は、部品の面ではない
-    const part = h.object.userData.part, normal = h.face.normal.clone().transformDirection(part.mesh.matrix);
-    if (normal.dot(this.ray.ray.direction) > 0) normal.negate();
+    const part = h.object.userData.part, flip = h.face.normal.clone().transformDirection(part.mesh.matrix).dot(this.ray.ray.direction) > 0;
+    const normal = h.face.normal.clone().transformDirection(part.home);
+    if (flip) normal.negate();
     const faces = facesOf(part.mesh.geometry), all = part.mesh.geometry.index.array, index = [];
     faces.forEach((f, i) => { if (f === faces[h.faceIndex]) index.push(all[i * 3], all[i * 3 + 1], all[i * 3 + 2]); });
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', part.mesh.geometry.attributes.position);
     g.setIndex(index);
-    return { part: part.name, point: toCad(h.point), normal: [normal.x, -normal.z, normal.y], geometry: g, matrix: part.mesh.matrix, world: h.point };
+    return { part: part.name, point: toCad(this.home(h.point, part)), normal: [normal.x, -normal.z, normal.y], geometry: g, matrix: part.mesh.matrix, world: h.point };
   }
 
   near(x, y) {  // 指している所の近くにある部品
@@ -441,7 +493,7 @@ export class Viewer {
               const point = from.clone().lerp(to, t), deep = flat ? point.clone().sub(origin).dot(direction) : origin.distanceTo(point);
               if (this.gone(point)) { a = b; from = to; continue; }
               const score = far + (deep > depth + this.radius * 0.014 ? 8 : 0);  // 裏側の辺は後回し
-              if (!best || score < best.score) best = { score, part: part.name, point: toCad(point), points: chain.points.map((q) => q.clone().applyMatrix4(m)) };
+              if (!best || score < best.score) best = { score, part: part.name, point: toCad(this.home(point, part)), points: chain.points.map((q) => q.clone().applyMatrix4(m)), chain };
             }
           }
           a = b;
@@ -458,10 +510,50 @@ export class Viewer {
     for (const part of this.near(x, y).keys()) {
       for (const s of snapsOf(part.lines.geometry)) {
         const at = s.at.clone().applyMatrix4(part.lines.matrix), [sx, sy] = this.screen(at), far = Math.hypot(sx - x, sy - y);
-        if (far < 11 && !this.gone(at) && (!best || far < best.far)) best = { far, kind: s.kind, point: toCad(at), x: sx, y: sy };
+        if (far < 11 && !this.gone(at) && (!best || far < best.far)) best = { far, kind: s.kind, point: toCad(this.home(at, part)), x: sx, y: sy };
       }
     }
     return best;
+  }
+
+  // AI に「ここ」と伝える所。近くに辺があれば辺、無ければ面、切り口なら部品。whole なら部品ごと。
+  // { data: サーバーへ送る物（rocky/pick.py）, part, geometry か points（部品の座標）, at: 印を付ける点（部品の座標） }
+  pickSpot(x, y, whole) {
+    const edge = !whole && this.pickEdge(x, y);
+    const face = whole || edge && edge.score < 7 ? null : this.pickFace(x, y);
+    const name = edge && !face && edge.score < 7 ? edge.part : face?.part || this.hit(x, y)?.object.userData.part.name;
+    if (!name) return null;
+    const p = this.parts.get(name);
+    if (!face && !(edge && edge.score < 7)) return this.spotOf(p);
+    const inside = (v) => toWorld(v).applyMatrix4(p.home.clone().invert());
+    if (face) {
+      const at = face.geometry.attributes.position, n = p.mesh.geometry.attributes.normal, used = [...new Set(face.geometry.index.array)];
+      const points = used.map((i) => V().fromBufferAttribute(at, i).applyMatrix4(p.home)), normals = used.map((i) => V().fromBufferAttribute(n, i).transformDirection(p.home));
+      return { part: name, geometry: face.geometry, at: inside(face.point), data: { kind: 'face', part: name, at: face.point, normal: face.normal, ...kindOf(points, normals), ...spanOf(points) } };
+    }
+    const { points, closed } = edge.chain, here = points.map((q) => q.clone().applyMatrix4(p.home));
+    const center = here.slice(1).reduce((a, q) => a.add(q), V()).divideScalar(here.length - 1), r = here.map((q) => q.distanceTo(center)), big = Math.max(...r);
+    const round = closed && here.length > 8 && big - Math.min(...r) < big * 0.03;
+    return { part: name, points, at: inside(edge.point), data: { kind: 'edge', part: name, at: edge.point, shape: round ? 'circle' : here.length === 2 ? 'line' : 'curve', ...(round ? { r: big * 1000, center: toCad(center) } : {}), ...spanOf(here) } };
+  }
+
+  spotOf(p) {  // 部品ごと指したとき
+    const { min, max } = p.rest, a = toCad(min), b = toCad(max);
+    return { part: p.name, geometry: p.mesh.geometry, at: p.mesh.geometry.boundingBox.getCenter(V()), data: { kind: 'part', part: p.name, low: [a[0], b[1], a[2]], high: [b[0], a[1], b[2]] } };
+  }
+
+  // 指した所に、印を付けたままにする。list は pickSpot の返す物
+  pin(list) {
+    this.empty(this.pins);
+    for (const s of list) {
+      const o = s.geometry ? new THREE.Mesh(s.geometry, new THREE.MeshBasicMaterial({ color: 0xff9a3c, transparent: true, opacity: 0.4, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }))
+        : new THREE.Line(new THREE.BufferGeometry().setFromPoints(s.points), new THREE.LineBasicMaterial({ color: 0xffb35c, depthTest: false, transparent: true }));
+      o.userData = { part: s.part, shared: !!s.geometry };
+      o.matrixAutoUpdate = false;
+      this.pins.add(o);
+    }
+    this.arrange();
+    this.draw();
   }
 
   // 視線が、図面の平面（point を通り、axis に垂直）と交わる点
@@ -605,7 +697,7 @@ export class Viewer {
   draw() {
     if (this.queued) return;
     this.queued = true;
-    requestAnimationFrame(() => { this.queued = false; this.renderer.render(this.scene, this.camera); this.onDraw?.(); });
+    requestAnimationFrame(() => { this.queued = false; this.renderer.render(this.scene, this.camera); this.onDraw?.(); this.onMarks?.(); });
   }
 }
 

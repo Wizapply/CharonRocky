@@ -12,7 +12,9 @@ import io
 import json
 import math
 import os
+import re
 import sys
+import time
 
 CODE_NAME = "<part>"
 MAX_CODE = 512 * 1024
@@ -77,6 +79,8 @@ def _prepare():
     import bd_warehouse.bearing  # noqa: F401
     import bd_warehouse.fastener  # noqa: F401
     import bd_warehouse.gear  # noqa: F401
+
+    from OCP import STEPCAFControl, collections, ShapeFix, TCollection, TDataStd, TDF, TDocStd, XCAFDoc  # noqa: F401  STEP を読む（read_step）
 
     from . import shapes, solid  # noqa: F401  資格を捨てた後は、もう読めない
     bd_warehouse.gear.SpurGear(module=1, tooth_count=12, pressure_angle=20, thickness=1)  # 後から読み込む部品を済ませる
@@ -466,14 +470,16 @@ def _screen(way):
     return [v for i in range(3) for v in (*(sign[i] * sign[k] * way[pick[i]][pick[k]] for k in range(3)), sign[i] * way[pick[i]][3] / 1000)] + [0, 0, 0, 1]
 
 
-def clashes(shapes):
-    """[[番号, 番号, 重なった体積 mm3, 重なりの最小の角, 大きさ]]。"""
+def clashes(shapes, wanted=lambda i, k: True, end=None):
+    """[[番号, 番号, 重なった体積 mm3, 重なりの最小の角, 大きさ]]。wanted は見る組。end（時刻）を過ぎたら、やめて None。"""
     boxes = [s.bounding_box() for s in shapes]
     found = []
     for i, a in enumerate(boxes):
         for k in range(i + 1, len(boxes)):
             o = boxes[k]
-            if all(min(getattr(a.max, x), getattr(o.max, x)) - max(getattr(a.min, x), getattr(o.min, x)) > 0.01 for x in "XYZ"):
+            if wanted(i, k) and all(min(getattr(a.max, x), getattr(o.max, x)) - max(getattr(a.min, x), getattr(o.min, x)) > 0.01 for x in "XYZ"):
+                if end and time.monotonic() > end:
+                    return None
                 both = shapes[i] & shapes[k]
                 solids = both.solids() if hasattr(both, "solids") else [s for part in (both or []) for s in part.solids()]
                 volume = sum(s.volume for s in solids)
@@ -482,6 +488,158 @@ def clashes(shapes):
                     where = b.Compound(list(solids)).bounding_box()
                     found.append([i, k, volume, [where.min.X, where.min.Y, where.min.Z], [where.size.X, where.size.Y, where.size.Z]])
     return sorted(found, key=lambda f: -f[2])[:200]
+
+
+def _imports(job, blobs):
+    """親が付けてよこした、取り込んだ形を使えるようにする。"""
+    from .solid import IMPORTS
+    for sha, data in zip(job.get("imports", ()), blobs):
+        IMPORTS[sha] = _shape(data)
+
+
+def read_step(data):
+    """STEP の中の立体。({"parts": [{"name", "file", "way"}], "fixed", "broken"}, [BREP])。同じ部品を並べた物は、BREP を 1 つで済ませる。
+
+    部品は組立の中の物ごと。組立になっていなければ、立体ごとに分ける。way は置き場所（3 行 4 列、mm。None ならそのまま）。
+    """
+    import build123d as b
+    from OCP.BRepLib import BRepLib
+    from OCP.IFSelect import IFSelect_ReturnStatus
+    from OCP.ShapeFix import ShapeFix_Shape
+    from OCP.STEPCAFControl import STEPCAFControl_Reader
+    from OCP.TCollection import TCollection_ExtendedString
+    from OCP.TDataStd import TDataStd_Name
+    from OCP.collections import Sequence_TDF_Label
+    from OCP.TDF import TDF_Label
+    from OCP.TDocStd import TDocStd_Document
+    from OCP.TopAbs import TopAbs_ShapeEnum
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.XCAFDoc import XCAFDoc_DocumentTool, XCAFDoc_ShapeTool
+
+    doc = TDocStd_Document(TCollection_ExtendedString("rocky"))
+    XCAFDoc_DocumentTool.SetLengthUnit_s(doc, 0.001)  # mm に揃える
+    reader = STEPCAFControl_Reader()
+    reader.SetNameMode(True)
+    if reader.ReadStream("part.step", io.BytesIO(data)) != IFSelect_ReturnStatus.IFSelect_RetDone or not reader.Transfer(doc):
+        raise CodeError("STEP として読めません。壊れているか、別の形式です")
+    tool = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
+
+    def title(label):
+        name = TDataStd_Name()
+        text = name.Get().ToExtString() if label.FindAttribute(TDataStd_Name.GetID_s(), name) else ""
+        for code in ("utf-8", "cp932"):  # 日本語を 1 バイトずつの文字として書く CAD がある
+            try:
+                return text.encode("latin-1").decode(code)
+            except UnicodeError:
+                pass
+        return text
+    leaves = []  # [(名前, 形, 置き場所)]
+
+    def walk(label, place, name):
+        target = TDF_Label()
+        if XCAFDoc_ShapeTool.IsReference_s(label) and XCAFDoc_ShapeTool.GetReferredShape_s(label, target):
+            return walk(target, place * XCAFDoc_ShapeTool.GetLocation_s(label), title(label) or name)
+        if XCAFDoc_ShapeTool.IsAssembly_s(label):
+            inner = Sequence_TDF_Label()
+            XCAFDoc_ShapeTool.GetComponents_s(label, inner)
+            for i in range(1, inner.Length() + 1):
+                walk(inner.Value(i), place, "")
+            return
+        own = title(label)  # 配置に付いた名前は「NAUO12」「=>[0:1:1:2]」のような番号のことが多い
+        leaves.append((own if own and not own.startswith("=>") else name, XCAFDoc_ShapeTool.GetShape_s(label), place))
+    roots = Sequence_TDF_Label()
+    tool.GetFreeShapes(roots)
+    for i in range(1, roots.Length() + 1):
+        walk(roots.Value(i), TopLoc_Location(), "")
+
+    def solids(shape):
+        found, seek = [], TopExp_Explorer(shape, TopAbs_ShapeEnum.TopAbs_SOLID)
+        while seek.More():
+            found.append(seek.Current())
+            seek.Next()
+        return found
+    pieces = []
+    for name, shape, place in leaves:
+        inside = solids(shape)
+        if len(leaves) == 1:
+            pieces += [(name, [s], place) for s in inside]
+        elif inside:
+            pieces.append((name, inside, place))
+    if not pieces:
+        raise CodeError("立体がありません（面や線だけのデータは取り込めません）")
+    if len(pieces) > MAX_PARTS:
+        raise CodeError(f"部品が {len(pieces)} 個あります。取り込めるのは {MAX_PARTS} 個までです。分けて書き出してください")
+
+    done, files, parts, used, count = [], [], [], set(), {"fixed": 0, "broken": 0}
+    for name, inside, place in pieces:
+        first = TopLoc_Location() if len(inside) > 1 else inside[0].Location()
+        number = next((n for items, n in done if len(items) == len(inside) and all(a.IsPartner(c) and (len(items) == 1 or a.IsSame(c)) for a, c in zip(items, inside))), None)
+        if number is None:
+            clean = []
+            for s in inside:
+                s = s if len(inside) > 1 else s.Located(TopLoc_Location())
+                shape = b.Compound.cast(s)
+                if not shape.is_valid or shape.volume < 0:
+                    fix = ShapeFix_Shape(s)
+                    fix.Perform()
+                    for piece in solids(fix.Shape()):
+                        shape = b.Compound.cast(piece)
+                        BRepLib.OrientClosedSolid_s(shape.wrapped)  # 内と外が逆の物を直す
+                        count["fixed"] += 1
+                        clean.append(shape)
+                else:
+                    clean.append(shape)
+            clean = [s for s in clean if s.volume > 1e-9]
+            if not clean:
+                continue
+            if sum(s.volume for s in clean) > 1e12 or max(_extent(b.Compound(clean))[1]) > 100_000:
+                raise CodeError(f"{name or '部品'} が大きすぎます（1 辺 100 m、1000 m³ まで）。書き出したときの長さの単位を確かめてください")
+            count["broken"] += sum(not s.is_valid for s in clean)
+            out = io.BytesIO()
+            b.export_brep(clean[0] if len(clean) == 1 else b.Compound(clean), out)
+            number = len(files)
+            files.append(out.getvalue())
+            done.append((inside, number))
+        base = re.sub(r"[^\w-]+", "_", name).strip("_-")[:36] or "part"
+        base = base if re.match(r"[^\W\d]", base) else "p_" + base
+        fresh, k = base, 2
+        while fresh in used:
+            fresh, k = f"{base}_{k}", k + 1
+        used.add(fresh)
+        place = place * first
+        way = [round(place.Transformation().Value(r, c), 12 if c < 4 else 9) for r in range(1, 4) for c in range(1, 5)]
+        if max(abs(v) for v in way) > 100_000:
+            raise CodeError("原点から 100 m より遠くにある部品は取り込めません")
+        way = None if way == [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0] else way
+        parts.append({"name": fresh, "file": number, "way": way})
+    if not parts:
+        raise CodeError("体積のある立体がありません")
+    return {"parts": parts, **count}, files
+
+
+def sweep(shapes, poses, seconds):
+    """動かした姿勢ごとの重なり。poses は [{番号: 今の位置からの動き（3 行 4 列を並べた 12 個の数）}]。([[姿勢, 番号, 番号, 体積, 最小の角, 大きさ]], 測り終えた姿勢の数)。
+
+    互いの位置が今と変わらない組（動かない物どうし、一緒に動く物どうし）は、今の姿勢で測ってあるので見ない。
+    """
+    from OCP.gp import gp_Trsf
+    from OCP.TopLoc import TopLoc_Location
+
+    from .solid import placed
+    end, found, done = time.monotonic() + seconds, [], 0
+    for number, pose in enumerate(poses):
+        now, ways = list(shapes), {}
+        for key, way in pose.items():
+            turn, i = gp_Trsf(), int(key)
+            turn.SetValues(*way)
+            now[i], ways[i] = placed(shapes[i], TopLoc_Location(turn)), way
+        rows = clashes(now, lambda i, k: (i in ways or k in ways) and not (i in ways and k in ways and all(abs(a - c) < 1e-7 for a, c in zip(ways[i], ways[k]))), end)
+        if rows is None:
+            break
+        found += [[number, *r] for r in rows]
+        done += 1
+    return sorted(found, key=lambda f: -f[3])[:1000], done
 
 
 def measure(job, blobs):
@@ -499,7 +657,9 @@ def measure(job, blobs):
         info["probes"] = [probe_shape(shape, (box.center().X, box.center().Y, box.min.Z), p) for p in job["probes"]]
         parts.append(info)
         files += [glb, step.getvalue()]
-    return {"parts": parts, "clashes": clashes(shapes) if job["clashes"] else []}, files
+    hits = clashes(shapes) if job["clashes"] else []
+    swept, done = sweep(shapes, job["poses"], job["seconds"]) if job["poses"] else ([], 0)
+    return {"parts": parts, "clashes": hits, "sweep": swept, "swept": done}, files
 
 
 # ---- 画面で編集している間、続けて使う ---------------------------------------------------
@@ -542,7 +702,8 @@ class Session:
                      "blocks": {n: {**v, "parts": {k: next(shapes) for k in v["parts"]}} for n, v in job["blocks"].items()}}
         return {}, []
 
-    def edit(self, job):
+    def edit(self, job, blobs=()):
+        _imports(job, blobs)
         from .solid import EditError, TITLES, apply_one, check_edits, root_of
         edits, made, trail, failed = check_edits(job["edits"]), self.base, [], None
         for i, e in enumerate(edits):
@@ -608,17 +769,18 @@ def serve(source, reply, job, blobs):
     session = Session()
     while True:
         try:
-            answer, files = session.load(job, blobs) if job["do"] == "load" else session.clash() if job["do"] == "clash" else session.edit(job)
+            answer, files = session.load(job, blobs) if job["do"] == "load" else session.clash() if job["do"] == "clash" else session.edit(job, blobs)
             wire.send(reply, {"ok": True, **answer}, files)
         except Exception as e:
             wire.send(reply, {"ok": False, "error": _text(e)})
         job, blobs = wire.receive(source, 1 << 30)
 
 
-def stay(source, reply, job):
+def stay(source, reply, job, blobs):
     """同じコードを、寸法を変えて何度でも動かす（画面で寸法を変えている間）。別のコードは受けない。"""
     from . import wire
     space, first = None, job
+    _imports(job, blobs)
     while True:
         try:
             space = space or load(first)
@@ -725,10 +887,13 @@ def main(memory_bytes):
     if job["do"] in ("load", "edit"):
         return serve(source, reply, job, blobs)
     if job["do"] == "run" and job.get("stay"):
-        return stay(source, reply, job)
+        return stay(source, reply, job, blobs)
     try:
         if job["do"] == "run":
+            _imports(job, blobs)
             answer, files = run(job)
+        elif job["do"] == "import":
+            answer, files = read_step(blobs[0])
         elif job["do"] == "measure":
             answer, files = measure(job, blobs)
         else:

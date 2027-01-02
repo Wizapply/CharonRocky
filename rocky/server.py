@@ -1,5 +1,6 @@
 """画面と API を配る HTTP サーバー。同じ PC の中からだけつながる。"""
 
+import base64
 import json
 import math
 import re
@@ -12,12 +13,13 @@ from . import API_VERSION, __version__, catalog
 from .assembly import titles
 from .asset import KIND, Source, of_folder, pack, part_file, parts_of, steps_zip
 from .chat import Jobs
-from .code_build import CodeError, build_code
+from .code_build import CodeError, build_code, read_step
 from .config import ROOT
 from .core_link import CoreError, CoreLink
 from .drawing import Drawings, compose
 from .kernel import BuildError, versions
 from .llm import LLM, LLMError
+from .motion import public as motion_of
 from .request import suggest
 from .sandbox import SandboxError
 from .solid import TITLES, EditError, check_edits
@@ -25,6 +27,7 @@ from .store import Conflict
 
 WEB = ROOT / "web"
 MAX_BODY = 1024 * 1024  # 手で加えた編集の一覧が入る
+LARGE = {"/api/ai": 20 * 1024 * 1024, "/api/import": 60 * 1024 * 1024}  # 写真と、STEP（base64）
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
          ".png": "image/png", ".ico": "image/x-icon", ".glb": "model/gltf-binary", ".step": "model/step",
          ".zip": "application/zip"}
@@ -119,7 +122,7 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", ""))
         except ValueError:
             raise HttpError(411, "長さがありません") from None
-        if not 0 <= length <= MAX_BODY:
+        if not 0 <= length <= LARGE.get(urlsplit(self.path).path, MAX_BODY):
             raise HttpError(413, "大きすぎます")
         try:
             value = json.loads(self.rfile.read(length))
@@ -194,7 +197,7 @@ class Handler(BaseHTTPRequestHandler):
                 build = s.store.version(m[1], m[2])
                 if build["spec"]["part"] == KIND:
                     source = of_folder(s.store.folder(m[1], m[2]), build, m[1])
-                    build |= {"edits": source.edits, "titles": titles(source.assembly)}
+                    build |= {"edits": source.edits, "titles": titles(source.assembly), "motion": motion_of(source.assembly, source.params, source.edits)}
                 return self._json(build)
             if m := re.fullmatch(r"designs/([^/]+)/v(\d{1,6})/part(\d{0,3})\.(glb|step)", path):
                 file = s.store.folder(m[1], m[2]) / f"part{m[3]}.{m[4]}"
@@ -211,10 +214,16 @@ class Handler(BaseHTTPRequestHandler):
             source, _ = self._drawing(body)
             given = source.code, source.params, source.material, source.edits
             if path == "solid":
-                return self._json(s.drawings.build(*given))
+                return self._json({**s.drawings.build(*given), "motion": motion_of(source.assembly, source.params, source.edits)})
             return self._json({"clashes": [{"a": a, "b": b, "volume": v, "at": at, "size": size} for a, b, v, at, size in s.drawings.clashes(*given)]})
         elif path == "build":
             return self._json(s.kernel.build(body))
+        elif path == "import":
+            try:
+                data = base64.b64decode(body.get("data", ""), validate=True)
+            except (ValueError, TypeError):
+                raise HttpError(400, "ファイルの形式が正しくありません") from None
+            return self._json(read_step(s.jobs.get_sandbox(), data))
         elif path == "suggest":
             return self._json(suggest(body.get("text")))
         elif path == "settings":
@@ -229,7 +238,10 @@ class Handler(BaseHTTPRequestHandler):
                 source, _ = self._drawing(body["solid"])
                 base = source.base()
                 saved = base and (source.home, source.title, base)
-            return self._json(s.jobs.start(body.get("text"), body.get("after"), saved).public())
+            picks, images = body.get("picks", []), body.get("images", [])
+            if not isinstance(picks, list) or not isinstance(images, list):
+                raise ValueError("指した所か画像の形式が正しくありません")
+            return self._json(s.jobs.start(body.get("text"), body.get("after"), saved, picks, images).public())
         elif m := re.fullmatch(r"ai/([0-9a-f]{12})/stop", path):
             return self._json(s.jobs.cancel(m[1]).public())
         elif m := re.fullmatch(r"designs/([^/]+)/versions", path):

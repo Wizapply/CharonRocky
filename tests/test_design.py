@@ -79,7 +79,8 @@ def test_formulas_run_nothing_else(formula):
 
 
 @pytest.mark.parametrize("text, numbers", [
-    ("幅８０ｍｍ、φ6.5穴を1個", [80, 6.5]), ("1,000 mm", [1000]), ("厚さ1mm", [1]), ("M6を4本、R5", [6, 4, 5]), ("板を1枚", [])])
+    ("幅８０ｍｍ、φ6.5穴を1個", [80, 6.5]), ("1,000 mm", [1000]), ("厚さ1mm", [1]), ("M6を4本、R5", [6, 4, 5]), ("板を1枚", []),
+    ("②の面を 4 mm 厚く、①の穴だけ φ9 に", [4, 9])])
 def test_numbers_in_a_request(text, numbers):
     assert list(plans.request_numbers(text)) == numbers
 

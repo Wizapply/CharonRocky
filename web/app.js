@@ -4,6 +4,10 @@ import { startCad } from './cad.js';
 import { startChat } from './chat.js';
 import { startLook } from './look.js';
 import { guess } from './guess.js';
+import { startMarks } from './marks.js';
+import { startBom } from './bom.js';
+import { startMotion } from './motion.js';
+import { askPhoto } from './photo.js';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...children) => {
@@ -67,7 +71,7 @@ const saved = () => made ? changed(made) ? null : made.file ? { name: made.file.
 // guessed: 画面で先に作った形のまま（正しい計算を待っている）。
 // 図面。base は元の形（依頼 { job } か保存した版 { design, version }。無ければ何もない所から）、values は変えた寸法、edits は手で加えた編集（rocky/solid.py の命令）。
 const sheet = (more) => {
-  const d = { title: '新しい図面', base: null, status: 'done', material: 'steel', params: [], values: {}, edits: [], parts: [], items: [], blocks: {}, groups: {}, checks: [], unchecked: [], failed: null, home: '', titles: {}, undo: [], redo: [], guessed: false, ...more };
+  const d = { title: '新しい図面', base: null, status: 'done', material: 'steel', params: [], values: {}, edits: [], parts: [], items: [], blocks: {}, groups: {}, checks: [], unchecked: [], failed: null, home: '', titles: {}, motion: null, undo: [], redo: [], guessed: false, ...more };
   return { ...d, kept: stateOf(d) };
 };
 const stateOf = (d) => JSON.stringify([d.title, d.values, d.edits]);
@@ -206,7 +210,7 @@ function renderBuild() {
   const mass = (kg) => kg >= 1 ? kg.toFixed(3) + ' kg' : (kg * 1000).toPrecision(4) + ' g';
   if (made) {
     const text = (p) => p.size.map((v) => +v.toFixed(2)).join(' × ') + ' mm', many = made.parts.length > 3;
-    const box = viewer?.box, all = box ? ['x', 'z', 'y'].map((a) => +((box.max[a] - box.min[a]) * 1000).toFixed(1)).join(' × ') + ' mm' : '';
+    const box = viewer?.rest, all = box ? ['x', 'z', 'y'].map((a) => +((box.max[a] - box.min[a]) * 1000).toFixed(1)).join(' × ') + ' mm' : '';
     $('sizeLabel').textContent = many ? '全体 ' + all + '（' + made.parts.length + ' 個）' : made.parts.map((p) => (made.parts.length > 1 ? p.name + ' ' : '') + text(p)).join(' ／ ');
     $('sizeLabel').hidden = !$('showSize').checked || !made.parts.length;
     const total = (key) => made.parts.reduce((a, p) => a + p[key], 0);
@@ -337,6 +341,7 @@ function renderSheet() {
   renderLists();
   renderBuild();
   renderHead();
+  if (made) chat.keepPins(JSON.stringify([made.base, made.values, made.edits]));
   cad?.changed();
   renderPalette();
 }
@@ -359,7 +364,7 @@ async function newSheet() {
 }
 
 const jobSheet = (j) => sheet({ id: j.id, title: j.title || '', base: { job: j.id }, status: j.status, material: j.material || 'steel', params: j.params || [], edits: j.edits || [], parts: j.parts, blocks: j.blocks || {}, groups: j.groups || {},
-  checks: j.checks || [], unchecked: j.unchecked || [], titles: j.titles || {}, savable: j.savable, saved: j.saved, home: j.home });
+  checks: j.checks || [], unchecked: j.unchecked || [], titles: j.titles || {}, motion: j.motion || null, savable: j.savable, saved: j.saved, home: j.home });
 
 // AI の依頼の形（途中の物も）を出す。
 function showJob(j, files, keepView) {
@@ -371,12 +376,13 @@ function showJob(j, files, keepView) {
 }
 
 async function shape(d) {  // 図面の形を、サーバーに計算してもらう
-  if (!d.base && !d.edits.length) { Object.assign(d, { parts: [], items: [], blocks: {}, groups: {}, failed: null }); return; }
+  if (!d.base && !d.edits.length) { Object.assign(d, { parts: [], items: [], blocks: {}, groups: {}, motion: null, failed: null }); return; }
   const r = await api('solid', { base: d.base, params: d.values, edits: d.edits });
   d.items = await Promise.all(r.parts.map(async (p) => ({ name: p.name, key: p.sha, buffer: await glb(p.sha, 'api/solid/' + p.sha + '.glb'), matrix: p.matrix && new Matrix4().set(...p.matrix) })));
   d.parts = r.parts;
   d.blocks = r.blocks;
   d.groups = r.groups;
+  d.motion = r.motion;
   d.failed = r.failed;
 }
 
@@ -395,7 +401,7 @@ async function confirm() {
       break;
     }
     const back = now.failed && [...d.undo].reverse().find((u) => u.edits.length <= now.failed.index && !u.failed);
-    if (!back) Object.assign(d, { parts: now.parts, items: now.items, blocks: now.blocks, groups: now.groups, failed: now.failed, guessed: false });
+    if (!back) Object.assign(d, { parts: now.parts, items: now.items, blocks: now.blocks, groups: now.groups, motion: now.motion, failed: now.failed, guessed: false });
     if (made !== d) continue;
     if (back) {  // 当てられない命令があった。その手前まで戻す
       cad.stop();
@@ -502,7 +508,7 @@ async function openDesign(name, version, force) {
       past = d;
       cad?.stop();
       chat.left();
-      setSheet({ ...sheet({ title: b.title, base: { design: name, version: v }, material: spec.material, parts: b.parts, blocks: b.blocks || {}, groups: b.groups || {}, unchecked: b.unchecked, checks: b.checks, edits: b.edits, titles: b.titles, home: name,
+      setSheet({ ...sheet({ title: b.title, base: { design: name, version: v }, material: spec.material, parts: b.parts, blocks: b.blocks || {}, groups: b.groups || {}, unchecked: b.unchecked, checks: b.checks, edits: b.edits, titles: b.titles, motion: b.motion || null, home: name,
         params: Object.entries(spec.params).map(([n, value]) => ({ name: n, title: b.labels?.[n] || '', value, source: b.sources[n] })), file: { name, shown: v } }), undo,
       items: b.parts.map((p, i) => ({ name: p.name || name, key: p.sha, buffer: files[i], matrix: new Matrix4().makeTranslation(...p.origin) })), guessed: true }, keep);
       aim();
@@ -742,6 +748,18 @@ function toggleAi() {
   $('vhAi').classList.toggle('on', open);
 }
 
+// STEP を読む。{ names, files, ways }（solid.py の import 命令の中身）
+async function importStep(file) {
+  const url = await new Promise((done, bad) => { const r = new FileReader(); r.onload = () => done(r.result); r.onerror = () => bad(new Error('「' + file.name + '」を読めません')); r.readAsDataURL(file); });
+  return api('import', { data: url.slice(url.indexOf(',') + 1) });
+}
+
+async function takeStep(file) {
+  if (made?.status === 'running') { cad.say('AI が作っている間は取り込めません', 'rkBad'); return; }
+  if (!made) { if (busy || !await mayLeave()) return; freshSheet(); }
+  cad.run('IMPORT', file);
+}
+
 function bind() {
   for (const b of document.querySelectorAll('.sbTab')) b.onclick = () => showTab(b.dataset.tab);
   $('vhSidebar').onclick = toggleSidebar;
@@ -758,6 +776,17 @@ function bind() {
   $('makeBlock').onclick = () => cad.run('BLOCK');
   $('name').oninput = () => { draft.name = $('name').value.trim(); renderHead(); };
   $('material').onchange = () => { draft.material = $('material').value; build = null; renderHead(); rebuild(true); };
+  $('aiPick').onclick = () => { if (made && made.parts.length && made.status !== 'running') cad.run('ASK'); else $('aiError').textContent = '指せる部品が、まだ図面にありません'; };
+  $('stepFile').onchange = () => { const [file] = $('stepFile').files; $('stepFile').value = ''; if (file) takeStep(file); };
+  addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); });
+  addEventListener('drop', (e) => {  // 3D に落とした物。外すと、ブラウザがファイルを開いて図面が消えるので、どこに落としても受ける
+    const files = [...e.dataTransfer.files];
+    if (!files.length || e.defaultPrevented) return;
+    e.preventDefault();
+    if (!cad || $('photoDialog').open || uiDialogOpen()) return;
+    const step = files.find((f) => /\.(step|stp)$/i.test(f.name));
+    if (step) takeStep(step); else if (files.some((f) => f.type.startsWith('image/'))) { if ($('aiSidebar').hidden) toggleAi(); chat.addPhotos(files.filter((f) => f.type.startsWith('image/'))); } else cad.say('取り込めるのは、STEP（.step / .stp）と、AI に見せる写真です', 'rkBad');
+  });
   $('requestClose').onclick = closeRequest;
   $('newDoc').onclick = newSheet;
   $('toSolid').onclick = toSolid;
@@ -783,7 +812,7 @@ function bind() {
   }
   addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); save(); return; }
-    if (e.ctrlKey || e.metaKey || e.altKey || $('placeDialog').open || uiDialogOpen()) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || $('placeDialog').open || $('photoDialog').open || uiDialogOpen()) return;
     const free = e.target === document.body || e.target === $('view');  // 欄やボタンの上では普通の Tab
     if (free && e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); toggleSidebar(); }
     if (free && !made && e.key.toLowerCase() === 'f') viewer?.fit();  // 図面では F はフィレット
@@ -830,14 +859,21 @@ async function main() {
   $('material').replaceChildren(...catalog.materials.map((m) => el('option', { value: m.id, textContent: m.title })));
   try { viewer = new Viewer($('view')); }
   catch (e) { console.error(e); fail('このブラウザでは 3D 表示を使えません（WebGL が必要です）'); }
+  const marks = viewer && startMarks({ $, el, viewer });
   chat = startChat({ $, el, api, mayLeave, glb, solid: () => ({ base: made.base, params: made.values, edits: made.edits }),
+    askPhoto: (file) => askPhoto($, file),
+    onPins: (list, signs) => { viewer?.pin(list); marks?.set('pinMark', list.map((p, i) => ({ text: signs[i], part: p.part, at: p.at, title: 'AI に頼む所' }))); },
     onSend: (j) => { if (draft) setSheet(sheet({})); sent = { id: j.id, from: made.parts.length ? made : null }; }, onShape: showJob, onSave: (j) => saveMade(jobSheet(j)),
     onUpdate: (j) => { if (made?.base?.job === j.id && !changed(made)) { made = { ...made, ...jobSheet(j), undo: made.undo, items: made.items }; renderSheet(); } } });
   if (viewer) {
-    const view = startLook({ $, viewer });
+    const clashes = async (values) => (await api('solid/clashes', { base: made.base, params: { ...made.values, ...values }, edits: made.edits })).clashes;
+    const bom = startBom({ $, el, viewer, marks, doc: () => made?.status === 'running' ? null : made, materials: () => catalog.materials, select: (names) => cad.select(names), selected: () => cad?.chosen() || new Set() });
+    const motion = startMotion({ $, el, viewer, doc: () => made, change, clashes, say: (...a) => cad.say(...a) });
+    const view = startLook({ $, viewer, bom, motion });
     cad = startCad({ $, el, viewer, doc: () => made, change, materials: () => catalog.materials,
-      clashes: async () => (await api('solid/clashes', { base: made.base, params: made.values, edits: made.edits })).clashes,
-      act: { undo: () => travel(true), redo: () => travel(false), fresh: newSheet, save, look: (name) => viewer.look(name), view, block: blockShapes, palette: openPalette, blocked: () => $('placeDialog').open || uiDialogOpen(),
+      clashes,
+      act: { importStep, openStep: () => $('stepFile').click(), pin: (s) => { if (chat.pin(s) < 0) cad.say('指せるのは 12 か所までです', 'rkBad'); }, askAi: (write) => { if ($('aiSidebar').hidden) toggleAi(); if (write) $('aiPrompt').focus(); },
+        undo: () => travel(true), redo: () => travel(false), fresh: newSheet, save, look: (name) => viewer.look(name), view, block: blockShapes, palette: openPalette, blocked: () => $('placeDialog').open || $('photoDialog').open || uiDialogOpen(),
         param: (part, key) => partOf(part)?.params.find((p) => p.key === key) } });
   }
   bind();

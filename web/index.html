@@ -153,8 +153,22 @@
           <button id="xray" title="全部を半透明にして、中を見る（1 つだけなら、インスペクターの部品の ●）">半透明</button>
           <input id="clear" type="range" min="0.05" max="0.8" step="0.01" title="透け具合（左ほど透ける）" aria-label="透け具合" hidden>
           <button id="section" title="好きな位置で切って、切り口を見る">断面</button>
+          <span class="gzSep"></span>
+          <button id="explode" title="部品を離して、組み立て方を見る。図面は変わらない">分解表示</button>
+          <button id="bom" title="番号付きの部品の一覧（名前、材質、数、質量）">部品表</button>
         </div>
-        <div id="cutBar" role="group" aria-label="断面" hidden>
+        <div id="spreadBar" class="viewBar" role="group" aria-label="分解表示" hidden>
+          <button id="spreadPlay" title="離す / 戻す">▶</button>
+          <input id="spread" type="range" min="0" max="1" step="0.005" value="1" title="部品を離す量" aria-label="部品を離す量">
+        </div>
+        <div id="motionBar" class="viewBar" role="group" aria-label="機械の動き" hidden>
+          <div id="motionRows"></div>
+          <div class="motionFoot"><small id="motionInfo"></small>
+            <button id="motionCheck" title="動かした途中の姿勢で、部品どうしが重ならないか測る">ぶつからないか調べる</button>
+            <button id="motionKeep" title="今の姿勢を、図面の位置にする（保存や Core への配置は、この姿勢になる）">この姿勢にする</button>
+            <button id="motionBack" title="図面の姿勢に戻す">戻す</button></div>
+        </div>
+        <div id="cutBar" class="viewBar" role="group" aria-label="断面" hidden>
           <button data-axis="x" title="左右に動かして切る（X に垂直な面）">X</button>
           <button data-axis="y" title="前後に動かして切る（Y に垂直な面）">Y</button>
           <button data-axis="z" title="上下に動かして切る（Z に垂直な面）">Z</button>
@@ -168,6 +182,12 @@
         </div>
       </div>
       <div id="viewError" hidden role="alert"></div>
+      <div id="marks"></div>
+      <input id="stepFile" type="file" accept=".step,.stp" hidden>
+      <div id="bomPanel" hidden>
+        <div class="bomHead"><b>部品表</b><span id="bomCount"></span><span class="vhSpacer"></span><button id="bomSave" title="表計算で開ける CSV で保存する">CSV</button><button id="bomClose" title="閉じる">✕</button></div>
+        <div class="bomBody"><table><thead><tr><th>番号</th><th>名前</th><th>材質</th><th>数</th><th>外形 (mm)</th><th>1 個</th></tr></thead><tbody id="bomRows"></tbody></table></div>
+      </div>
       <svg id="ucs" viewBox="0 0 64 64" aria-hidden="true"><g class="x"><line x1="32" y1="32"/><text>X</text></g><g class="y"><line x1="32" y1="32"/><text>Y</text></g><g class="z"><line x1="32" y1="32"/><text>Z</text></g></svg>
       <div id="cadSnap" hidden></div>
       <div id="cadTip" hidden></div>
@@ -206,8 +226,11 @@
     </div></div>
     <div class="aiCompose">
       <div id="aiError" class="rkBad" role="alert"></div>
+      <div id="aiExtras" hidden></div>
       <div class="aiPromptWrap"><textarea id="aiPrompt" rows="3" spellcheck="false" aria-label="AI への依頼" placeholder="例: 幅80、奥行50、厚さ6 mmの板。四隅にφ5の穴"></textarea></div>
-      <div class="aiSendRow"><span id="aiTarget" class="aiSub" role="status"></span><span class="vhSpacer"></span>
+      <div id="aiTarget" class="aiSub" role="status"></div>
+      <div class="aiSendRow"><button id="aiPick" title="直してほしい面・辺・部品を、図面で指す">📌 指す</button><button id="aiPhoto" title="写真かスケッチを見せて作る（ここへ貼り付けても、落としてもよい）">📷 写真</button><input id="aiPhotoFile" type="file" accept="image/*" multiple hidden>
+        <span class="vhSpacer"></span>
         <button id="aiStop" title="作るのを止める" disabled>■</button><button id="aiGo" title="送信（Enter）。改行は Shift+Enter">▶ 送信</button></div>
     </div>
   </aside>
@@ -229,6 +252,17 @@
     <p class="edHint">固定しない物の当たり判定は、穴やくぼみを埋めた形（凸包）になります。</p>
     <p id="manyHint" class="edHint rkWarn" hidden>部品どうしはつながっていません。固定しないと、はまり合う部品が弾き合ったり、ばらばらに落ちたりします。</p>
     <div class="rkButtons"><button value="cancel" formnovalidate class="wide">やめる</button><button value="ok" class="wide rkMain">配置</button></div>
+  </form>
+</dialog>
+<dialog id="photoDialog" class="rkDialog">
+  <form method="dialog" novalidate>
+    <strong>写真の大きさを教えてください</strong>
+    <p>写真だけでは大きさが分かりません。長さが分かる所を 1 つ選び、端から端まで線を引いてください。</p>
+    <canvas id="photoView"></canvas>
+    <div class="photoRow"><label>線の長さ <input id="photoMm" class="num" type="number" min="0" step="any"> mm</label>
+      <label class="rkCheck"><input id="photoWritten" type="checkbox"> 寸法は図に書いてある</label></div>
+    <p id="photoHint" class="edHint"></p>
+    <div class="rkButtons"><button value="cancel" formnovalidate class="wide">やめる</button><button id="photoOk" value="ok" class="wide rkMain">付ける</button></div>
   </form>
 </dialog>
 <script src="dialog.js"></script>
